@@ -28,4 +28,6 @@ Apple Silicon only. GitHub Actions rebuilds this download on every push to `main
 
 > wipeout destroys the selected disk. The Mac's boot disk is blocked.
 
+The in-app update check sends no personal data. Only the country and region the request came from is counted.
+
 The About wordmark uses [Plus Jakarta Sans](https://github.com/tokotype/PlusJakartaSans) SemiBold (SIL OFL 1.1) by Tokotype.

@@ -323,7 +323,7 @@ private struct AboutView: View {
                 Toggle("Check for updates at launch (recommended)", isOn: $checkAtLaunch)
                     .toggleStyle(OrangeCheckboxStyle())
 
-                Text("Each update check sends one anonymous request to the wipeout update server. It counts only the country the request came from, for a rough guesstimate of the app's popularity (or lack thereof) for my own curiosity. Your IP address is never stored, and no identifiers, cookies, or telemetry are used.")
+                Text("Each update check sends one anonymous request to the wipeout update server. It counts only the country and region the request came from, for a rough guesstimate of the app's popularity (or lack thereof) for my own curiosity. Your IP address is never stored, and no identifiers, cookies, or telemetry are used.")
                     .font(.caption)
                     .foregroundColor(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
