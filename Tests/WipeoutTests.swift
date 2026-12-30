@@ -223,6 +223,48 @@ final class WipeoutTests: XCTestCase {
         XCTAssertTrue(cleared.clearedBecauseChanged)
     }
 
+    func testShowInternalDisksDoesNotAutoSelectABlockedDisk() throws {
+        let boot = try XCTUnwrap(DiskScanner.disk(
+            from: try fixture("vm-disk0-info.plist"),
+            ident: "disk0",
+            volumes: ["Macintosh HD"],
+            bootWholes: ["disk0"]
+        ))
+        XCTAssertFalse(boot.canWipe)
+
+        let shown = DiskScanner.selectionAfterVisibilityChange(
+            previousID: "",
+            previousIdentity: "",
+            disks: [boot],
+            showInternal: true
+        )
+        XCTAssertEqual(shown.selectedID, "")
+        XCTAssertEqual(shown.selectedIdentity, "")
+
+        let emptyRescan = DiskScanner.selectionAfterManualRescan(
+            previousID: "",
+            previousIdentity: "",
+            disks: [boot],
+            showInternal: true
+        )
+        XCTAssertEqual(emptyRescan.selectedID, "")
+
+        let usb = try XCTUnwrap(DiskScanner.disk(
+            from: try fixture("usb-disk4-info.plist"),
+            ident: "disk4",
+            volumes: ["UNTITLED"],
+            bootWholes: []
+        ))
+        XCTAssertTrue(usb.canWipe)
+        let withUSB = DiskScanner.selectionAfterVisibilityChange(
+            previousID: "",
+            previousIdentity: "",
+            disks: [boot, usb],
+            showInternal: true
+        )
+        XCTAssertEqual(withUSB.selectedID, "disk4")
+    }
+
     func testSerialIsPartOfIdentityAndNoStableIDCannotWipe() throws {
         let serialOnly = try XCTUnwrap(DiskScanner.disk(
             from: try fixture("usb-disk4-serial-only.plist"),

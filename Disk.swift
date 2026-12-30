@@ -202,9 +202,7 @@ enum DiskScanner {
     ) -> RescanSelection {
         let visible = disks.filter { showInternal || !$0.isInternal }
         if previousID.isEmpty {
-            let pick = visible.first(where: { $0.category == .usb && !$0.isBootDisk })?.id
-                ?? visible.first(where: { !$0.isBootDisk })?.id
-                ?? ""
+            let pick = firstWipeableID(in: visible)
             let identity = visible.first(where: { $0.id == pick })?.identityKey ?? ""
             return RescanSelection(selectedID: pick, selectedIdentity: identity, clearedBecauseChanged: false)
         }
@@ -214,6 +212,32 @@ enum DiskScanner {
             return RescanSelection(selectedID: previousID, selectedIdentity: previousIdentity, clearedBecauseChanged: false)
         }
         return RescanSelection(selectedID: "", selectedIdentity: "", clearedBecauseChanged: true)
+    }
+
+    /// After Show internal disks changes: keep a still-visible pick, otherwise
+    /// select a wipeable disk. Never auto-select a disk that cannot be wiped.
+    static func selectionAfterVisibilityChange(
+        previousID: String,
+        previousIdentity: String,
+        disks: [Disk],
+        showInternal: Bool
+    ) -> RescanSelection {
+        let visible = disks.filter { showInternal || !$0.isInternal }
+        if let current = visible.first(where: { $0.id == previousID }) {
+            return RescanSelection(
+                selectedID: current.id,
+                selectedIdentity: current.identityKey,
+                clearedBecauseChanged: false
+            )
+        }
+        let pick = firstWipeableID(in: visible)
+        let identity = visible.first(where: { $0.id == pick })?.identityKey ?? ""
+        return RescanSelection(selectedID: pick, selectedIdentity: identity, clearedBecauseChanged: false)
+    }
+
+    /// First disk that can actually be wiped. Empty when every visible disk is blocked.
+    static func firstWipeableID(in disks: [Disk]) -> String {
+        disks.first(where: { $0.canWipe })?.id ?? ""
     }
 
     private static func volumeNames(from root: [String: Any]) -> [String: [String]] {

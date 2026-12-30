@@ -914,15 +914,16 @@ struct ContentView: View {
     }
 
     /// Keep the picker on a visible disk after Show internal disks changes.
+    /// Never auto-select a disk that cannot be wiped.
     private func reconcileSelection() {
-        if visibleDisks.first(where: { $0.id == selectedID }) != nil {
-            selectedIdentity = visibleDisks.first(where: { $0.id == selectedID })?.identityKey ?? ""
-            return
-        }
-        selectedID = visibleDisks.first(where: { $0.canWipe })?.id
-            ?? visibleDisks.first?.id
-            ?? ""
-        selectedIdentity = visibleDisks.first(where: { $0.id == selectedID })?.identityKey ?? ""
+        let result = DiskScanner.selectionAfterVisibilityChange(
+            previousID: selectedID,
+            previousIdentity: selectedIdentity,
+            disks: disks,
+            showInternal: showInternal
+        )
+        selectedID = result.selectedID
+        selectedIdentity = result.selectedIdentity
     }
 
     /// DiskArbitration refresh: keep the current pick only when the same device is still present.
