@@ -320,8 +320,7 @@ private struct AboutView: View {
                     }
                 }
 
-                Toggle("Check for updates at launch (recommended)", isOn: $checkAtLaunch)
-                    .toggleStyle(OrangeCheckboxStyle())
+                OrangeCheckbox(title: "Check for updates at launch (recommended)", isOn: $checkAtLaunch)
 
                 Text("Each update check sends one anonymous request to the wipeout update server. It counts only the country and region the request came from, for a rough guesstimate of the app's popularity (or lack thereof) for my own curiosity. Your IP address is never stored, and no identifiers, cookies, or telemetry are used.")
                     .font(.caption)
@@ -475,8 +474,7 @@ struct ContentView: View {
                 HStack {
                     Text("Device").font(.headline)
                     Spacer()
-                    Toggle("Show internal disks", isOn: $showInternal)
-                        .toggleStyle(OrangeCheckboxStyle())
+                    OrangeCheckbox(title: "Show internal disks", isOn: $showInternal)
                     Button("Rescan") { rescan() }
                         .disabled(runner.isRunning)
                 }
@@ -628,11 +626,9 @@ struct ContentView: View {
                 }
 
                 HStack(spacing: 16) {
-                    Toggle("Dry run (print commands only)", isOn: $dryRun)
-                        .toggleStyle(OrangeCheckboxStyle())
+                    OrangeCheckbox(title: "Dry run (print commands only)", isOn: $dryRun)
                         .disabled(runner.isRunning)
-                    Toggle("Deep wipe (zero whole device)", isOn: $deepWipe)
-                        .toggleStyle(OrangeCheckboxStyle())
+                    OrangeCheckbox(title: "Deep wipe (zero whole device)", isOn: $deepWipe)
                         .disabled(runner.isRunning)
                         .help(deepWipeEstimate)
                     Spacer()
@@ -665,8 +661,7 @@ struct ContentView: View {
                         .font(.caption)
                         .foregroundColor(ok ? .wipeoutSuccess : .wipeoutError)
                 }
-                Toggle("Show details", isOn: $showDetails)
-                    .toggleStyle(OrangeCheckboxStyle())
+                OrangeCheckbox(title: "Show details", isOn: $showDetails)
                     .help("Show the raw diskutil output")
                 Button("Copy") {
                     NSPasteboard.general.clearContents()
@@ -1092,42 +1087,127 @@ struct PrimaryButtonStyle: ButtonStyle {
 }
 
 /// Checkbox that is orange when checked, regardless of the system accent color.
-struct OrangeCheckboxStyle: ToggleStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        OrangeCheckbox(configuration: configuration)
+/// AppKit-backed so the title is the accessibility name, matching a standard checkbox.
+struct OrangeCheckbox: View {
+    let title: String
+    @Binding var isOn: Bool
+    @Environment(\.isEnabled) private var isEnabled
+
+    var body: some View {
+        OrangeCheckboxRepresentable(title: title, isOn: $isOn, isEnabled: isEnabled)
+            .fixedSize()
+            .opacity(isEnabled ? 1 : 0.5)
+    }
+}
+
+private struct OrangeCheckboxRepresentable: NSViewRepresentable {
+    let title: String
+    @Binding var isOn: Bool
+    var isEnabled: Bool
+
+    func makeNSView(context: Context) -> OrangeCheckboxNSView {
+        let view = OrangeCheckboxNSView()
+        view.onToggle = { isOn.toggle() }
+        return view
     }
 
-    private struct OrangeCheckbox: View {
-        let configuration: ToggleStyle.Configuration
-        @Environment(\.isEnabled) private var isEnabled
+    func updateNSView(_ view: OrangeCheckboxNSView, context: Context) {
+        view.titleText = title
+        view.isOn = isOn
+        view.enabled = isEnabled
+        view.onToggle = { isOn.toggle() }
+        view.invalidateIntrinsicContentSize()
+        view.needsDisplay = true
+        view.setAccessibilityTitle(title)
+        view.setAccessibilityValue(NSNumber(value: isOn))
+        view.setAccessibilityEnabled(isEnabled)
+    }
+}
 
-        var body: some View {
-            Button {
-                configuration.isOn.toggle()
-            } label: {
-                HStack(spacing: 6) {
-                    ZStack {
-                        RoundedRectangle(cornerRadius: 3.5)
-                            .fill(configuration.isOn ? Color.wipeoutAccent : Color(nsColor: .controlBackgroundColor))
-                        RoundedRectangle(cornerRadius: 3.5)
-                            .strokeBorder(configuration.isOn ? Color.wipeoutAccent : Color.secondary.opacity(0.6),
-                                          lineWidth: 1)
-                        if configuration.isOn {
-                            Image(systemName: "checkmark")
-                                .font(.system(size: 9, weight: .heavy))
-                                .foregroundColor(.white)
-                        }
-                    }
-                    .frame(width: 14, height: 14)
-                    configuration.label
-                }
-                .contentShape(Rectangle())
+final class OrangeCheckboxNSView: NSView {
+    var titleText = ""
+    var isOn = false
+    var enabled = true
+    var onToggle: (() -> Void)?
+
+    private let boxSize: CGFloat = 14
+    private let gap: CGFloat = 6
+    private let accent = NSColor(calibratedRed: 254 / 255, green: 80 / 255, blue: 0, alpha: 1)
+
+    override var intrinsicContentSize: NSSize {
+        let text = (titleText as NSString).size(withAttributes: titleAttributes)
+        return NSSize(width: ceil(boxSize + gap + text.width),
+                      height: max(boxSize, ceil(text.height)))
+    }
+
+    override var acceptsFirstResponder: Bool { enabled }
+
+    private var titleAttributes: [NSAttributedString.Key: Any] {
+        [
+            .font: NSFont.systemFont(ofSize: NSFont.systemFontSize),
+            .foregroundColor: NSColor.labelColor
+        ]
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let boxRect = NSRect(x: 0,
+                             y: (bounds.height - boxSize) / 2,
+                             width: boxSize,
+                             height: boxSize)
+        let path = NSBezierPath(roundedRect: boxRect.insetBy(dx: 0.5, dy: 0.5),
+                                xRadius: 3.5, yRadius: 3.5)
+        if isOn {
+            accent.setFill()
+            path.fill()
+            if let symbol = NSImage(systemSymbolName: "checkmark", accessibilityDescription: nil)?
+                .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 9, weight: .heavy)) {
+                symbol.isTemplate = true
+                NSColor.white.set()
+                let symbolSize = NSSize(width: 10, height: 10)
+                let symbolRect = NSRect(x: boxRect.midX - symbolSize.width / 2,
+                                        y: boxRect.midY - symbolSize.height / 2,
+                                        width: symbolSize.width,
+                                        height: symbolSize.height)
+                symbol.draw(in: symbolRect)
             }
-            .buttonStyle(.plain)
-            .opacity(isEnabled ? 1 : 0.5)
-            .accessibilityElement(children: .combine)
-            .accessibilityAddTraits(.isButton)
-            .accessibilityValue(configuration.isOn ? "checked" : "unchecked")
+        } else {
+            NSColor.controlBackgroundColor.setFill()
+            path.fill()
+            NSColor.secondaryLabelColor.withAlphaComponent(0.6).setStroke()
+            path.lineWidth = 1
+            path.stroke()
         }
+
+        let textSize = (titleText as NSString).size(withAttributes: titleAttributes)
+        let textRect = NSRect(x: boxSize + gap,
+                              y: (bounds.height - textSize.height) / 2,
+                              width: textSize.width,
+                              height: textSize.height)
+        (titleText as NSString).draw(in: textRect, withAttributes: titleAttributes)
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        guard enabled else { return }
+        onToggle?()
+    }
+
+    override func keyDown(with event: NSEvent) {
+        if event.charactersIgnoringModifiers == " " {
+            guard enabled else { return }
+            onToggle?()
+        } else {
+            super.keyDown(with: event)
+        }
+    }
+
+    override func isAccessibilityElement() -> Bool { true }
+    override func accessibilityRole() -> NSAccessibility.Role? { .checkBox }
+    override func accessibilityTitle() -> String? { titleText }
+    override func accessibilityLabel() -> String? { titleText }
+    override func accessibilityValue() -> Any? { NSNumber(value: isOn) }
+    override func accessibilityPerformPress() -> Bool {
+        guard enabled else { return false }
+        onToggle?()
+        return true
     }
 }
