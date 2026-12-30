@@ -108,6 +108,7 @@ jobs:
             legacy-Wipeout.app.zip.sha256
             version.txt
           if-no-files-found: error
+          retention-days: 1
 
   release:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
