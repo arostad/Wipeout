@@ -453,7 +453,7 @@ struct ContentView: View {
         guard let d = selected else { return false }
         if fs.isUefiShell && FormatRunner.shellBinaryURL() == nil { return false }
         if fs == .ntfs && !ntfsAvailable { return false }
-        return !runner.isRunning && !d.isBootDisk
+        return !runner.isRunning && d.canWipe
     }
 
     var body: some View {
@@ -489,8 +489,12 @@ struct ContentView: View {
                         Text("This disk backs the running system. Formatting is blocked.")
                             .font(.caption).bold()
                             .foregroundColor(.wipeoutError)
-                    } else if d.isInternal {
-                        Text("Internal disk selected. Verify the identifier before continuing.")
+                    } else if d.isInternalFixed {
+                        Text("Internal fixed disks cannot be formatted.")
+                            .font(.caption).bold()
+                            .foregroundColor(.wipeoutError)
+                    } else if d.isInternal && d.isRemovable {
+                        Text("Internal removable media selected. Verify the identifier before continuing.")
                             .font(.caption).bold()
                             .foregroundColor(.wipeoutWarning)
                     }

@@ -74,6 +74,12 @@ struct Disk: Identifiable, Hashable {
         "\(diskUUID)|\(mediaUUID)|\(sizeBytes)|\(mediaName)"
     }
 
+    /// Internal fixed disks are never formattable. Internal removable media
+    /// (built-in SD reader) is the only allowed internal case.
+    var isInternalFixed: Bool { isInternal && !isRemovable }
+
+    var canWipe: Bool { !isBootDisk && !isInternalFixed }
+
     var devNode: String { "/dev/\(id)" }
     var rawDevNode: String { "/dev/r\(id)" }
 
@@ -211,6 +217,10 @@ enum DiskScanner {
         let diskUUID = (d["DiskUUID"] as? String) ?? ""
         let mediaUUID = (d["MediaUUID"] as? String) ?? ""
         let isInternal = (d["Internal"] as? Bool) ?? false
+        let removable = (d["RemovableMedia"] as? Bool)
+            ?? (d["Removable"] as? Bool)
+            ?? (d["RemovableMediaOrExternalDevice"] as? Bool)
+            ?? false
         let bootWholes = bootWholeDisks()
 
         if diskUUID != disk.diskUUID || mediaUUID != disk.mediaUUID {
@@ -225,8 +235,8 @@ enum DiskScanner {
         if bootWholes.contains(disk.id) {
             return "\(disk.devNode) backs the running system."
         }
-        if isInternal {
-            return "\(disk.devNode) is an internal disk."
+        if isInternal && !removable {
+            return "\(disk.devNode) is an internal fixed disk."
         }
         return nil
     }

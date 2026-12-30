@@ -364,6 +364,10 @@ final class FormatRunner: ObservableObject {
             emit(.error, "Refused: \(disk.devNode) backs the running system.")
             return
         }
+        guard !disk.isInternalFixed else {
+            emit(.error, "Refused: \(disk.devNode) is an internal fixed disk.")
+            return
+        }
         if let reason = DiskScanner.verifyTarget(disk) {
             emit(.error, "Refused: \(reason)")
             return
@@ -793,7 +797,7 @@ final class FormatRunner: ObservableObject {
         }
 
         verify_target() {
-          local info uuid media_uuid size media internal root data store boot
+          local info uuid media_uuid size media internal removable root data store boot
           if ! info=$(/usr/sbin/diskutil info -plist "$DISK" 2>/dev/null); then
             err "Refused: ${NAME} disappeared before the wipe."
             exit 20
@@ -807,6 +811,8 @@ final class FormatRunner: ObservableObject {
           media="${media#"${media%%[![:space:]]*}"}"
           media="${media%"${media##*[![:space:]]}"}"
           internal=$(plist_raw "$info" Internal)
+          removable=$(plist_raw "$info" RemovableMedia)
+          if [ -z "$removable" ]; then removable=$(plist_raw "$info" Removable); fi
           if [ "$uuid" != "$EXPECT_DISK_UUID" ] || [ "$media_uuid" != "$EXPECT_MEDIA_UUID" ]; then
             err "Refused: ${NAME} is not the same device that was selected."
             exit 21
@@ -819,8 +825,8 @@ final class FormatRunner: ObservableObject {
             err "Refused: ${NAME} media name changed since it was selected."
             exit 21
           fi
-          if [ "$internal" = "true" ]; then
-            err "Refused: ${NAME} is an internal disk."
+          if [ "$internal" = "true" ] && [ "$removable" != "true" ]; then
+            err "Refused: ${NAME} is an internal fixed disk."
             exit 22
           fi
           boot=0
