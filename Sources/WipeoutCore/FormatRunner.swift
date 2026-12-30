@@ -802,8 +802,11 @@ final class FormatRunner: ObservableObject {
     }
 
     /// Static format script. All job values come from WIPEOUT_* environment variables.
-    static func scriptBody() -> String {
-        """
+    /// Production always pins `/usr/sbin/diskutil`. Tests may pass a stub path;
+    /// that path is written into the script and is never read from the environment.
+    static func scriptBody(diskutilPath: String = "/usr/sbin/diskutil") -> String {
+        let diskutil = shellSingleQuoted(diskutilPath)
+        return """
         #!/bin/bash
         set -u
         : "${WIPEOUT_LOG:?}"
@@ -838,7 +841,7 @@ final class FormatRunner: ObservableObject {
           "$@"
         }
 
-        DISKUTIL="${WIPEOUT_DISKUTIL:-/usr/sbin/diskutil}"
+        DISKUTIL=\(diskutil)
 
         plist_raw() {
           printf '%s' "$1" | /usr/bin/plutil -extract "$2" raw -o - - 2>/dev/null || true

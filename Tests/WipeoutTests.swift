@@ -121,6 +121,8 @@ final class WipeoutTests: XCTestCase {
         XCTAssertTrue(script.contains("verify_target"))
         XCTAssertTrue(script.contains("WIPEOUT_SERIAL"))
         XCTAssertTrue(script.contains("Couldn't clear the old partition map. Stopping"))
+        XCTAssertTrue(script.contains("DISKUTIL='/usr/sbin/diskutil'"))
+        XCTAssertFalse(script.contains("WIPEOUT_DISKUTIL"))
     }
 
     func testHostileMediaNameStaysOutOfTheScript() throws {
@@ -378,10 +380,12 @@ final class WipeoutTests: XCTestCase {
 
         let scriptURL = dir.appendingPathComponent("wipeout.sh")
         let logURL = dir.appendingPathComponent("wipeout.log")
-        try FormatRunner.scriptBody().write(to: scriptURL, atomically: true, encoding: .utf8)
+        let script = FormatRunner.scriptBody(diskutilPath: stub.path)
+        XCTAssertFalse(script.contains("WIPEOUT_DISKUTIL"))
+        try script.write(to: scriptURL, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: scriptURL.path)
 
-        var env = FormatRunner.scriptEnvironment(
+        let env = FormatRunner.scriptEnvironment(
             disk: original,
             fs: .exfat,
             volumeName: "USB",
@@ -390,7 +394,6 @@ final class WipeoutTests: XCTestCase {
             scheme: "MBR",
             logPath: logURL.path
         )
-        env["WIPEOUT_DISKUTIL"] = stub.path
 
         let result = shell("/bin/bash", [scriptURL.path], environment: env)
         let log = (try? String(contentsOf: logURL, encoding: .utf8)) ?? ""
