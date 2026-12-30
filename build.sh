@@ -50,10 +50,17 @@ compile() {
   swiftc -O -parse-as-library \
     -target "${arch}-apple-macos${MIN_MACOS}" \
     -framework DiskArbitration \
+    -framework IOKit \
     -o "$out" "${SOURCES[@]}"
 }
 
 compile arm64 "${APP_DIR}/Contents/MacOS/${BIN_NAME}"
+swiftc -O -parse-as-library \
+  -target "arm64-apple-macos${MIN_MACOS}" \
+  -framework DiskArbitration \
+  -framework IOKit \
+  -o "${APP_DIR}/Contents/MacOS/wipeout-id" \
+  Disk.swift SerialTool.swift
 
 cat > "${APP_DIR}/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>

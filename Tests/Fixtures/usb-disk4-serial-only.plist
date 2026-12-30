@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>BusProtocol</key>
+	<string>USB</string>
+	<key>DeviceIdentifier</key>
+	<string>disk4</string>
+	<key>Internal</key>
+	<false/>
+	<key>MediaName</key>
+	<string>Generic USB Media</string>
+	<key>RemovableMedia</key>
+	<true/>
+	<key>SerialNumber</key>
+	<string>USBSTICKSERIAL01</string>
+	<key>Size</key>
+	<integer>16000000000</integer>
+	<key>SolidState</key>
+	<true/>
+	<key>VirtualOrPhysical</key>
+	<string>Physical</string>
+</dict>
+</plist>

@@ -1,5 +1,6 @@
 import DiskArbitration
 import Foundation
+import IOKit
 
 // MARK: - Shell helper
 
@@ -68,17 +69,32 @@ struct Disk: Identifiable, Hashable {
     let diskUUID: String
     /// Media UUID from `diskutil info -plist`, recorded at scan time. Empty when the device reports none.
     let mediaUUID: String
+    /// Hardware serial from diskutil or IORegistry, recorded at scan time. Empty when none is reported.
+    let serial: String
 
-    /// Stable identity captured at scan time: UUIDs, size, and media name.
+    /// Stable identity captured at scan time: UUIDs, serial, size, and media name.
     var identityKey: String {
-        "\(diskUUID)|\(mediaUUID)|\(sizeBytes)|\(mediaName)"
+        "\(diskUUID)|\(mediaUUID)|\(serial)|\(sizeBytes)|\(mediaName)"
+    }
+
+    /// A disk UUID, media UUID, or hardware serial. Size and media name alone are not enough.
+    var hasStableIdentity: Bool {
+        !diskUUID.isEmpty || !mediaUUID.isEmpty || !serial.isEmpty
+    }
+
+    /// Human-readable stable identifier for the confirmation alert.
+    var stableIDLabel: String {
+        if !diskUUID.isEmpty { return "Disk UUID \(diskUUID)" }
+        if !mediaUUID.isEmpty { return "Media UUID \(mediaUUID)" }
+        if !serial.isEmpty { return "Serial \(serial)" }
+        return "none"
     }
 
     /// Internal fixed disks are never formattable. Internal removable media
     /// (built-in SD reader) is the only allowed internal case.
     var isInternalFixed: Bool { isInternal && !isRemovable }
 
-    var canWipe: Bool { !isBootDisk && !isInternalFixed }
+    var canWipe: Bool { !isBootDisk && !isInternalFixed && hasStableIdentity }
 
     var devNode: String { "/dev/\(id)" }
     var rawDevNode: String { "/dev/r\(id)" }
@@ -127,6 +143,7 @@ enum DiskScanner {
             if r.status == 0 { bootPlists.append(r.out) }
         }
         return scan(listPlist: listed.out, infoPlists: infoByIdent, bootMountPlists: bootPlists, allDisksPlist: listedAll.out)
+            .map(diskWithLiveSerial)
     }
 
     /// Parse recorded `diskutil` plists. Used by the live scanner and by tests.
@@ -266,6 +283,7 @@ enum DiskScanner {
             ?? "Unknown device"
         let diskUUID = (d["DiskUUID"] as? String) ?? ""
         let mediaUUID = (d["MediaUUID"] as? String) ?? ""
+        let serial = serialFromInfo(d)
 
         let category: DiskCategory
         let protoLower = proto.lowercased()
@@ -290,7 +308,75 @@ enum DiskScanner {
                     volumeNames: volumes,
                     category: category,
                     diskUUID: diskUUID,
-                    mediaUUID: mediaUUID)
+                    mediaUUID: mediaUUID,
+                    serial: serial)
+    }
+
+    static func diskWithLiveSerial(_ disk: Disk) -> Disk {
+        if !disk.serial.isEmpty { return disk }
+        let live = hardwareSerial(bsdName: disk.id)
+        if live.isEmpty { return disk }
+        return Disk(id: disk.id,
+                    mediaName: disk.mediaName,
+                    sizeBytes: disk.sizeBytes,
+                    busProtocol: disk.busProtocol,
+                    isInternal: disk.isInternal,
+                    isRemovable: disk.isRemovable,
+                    isSolidState: disk.isSolidState,
+                    isBootDisk: disk.isBootDisk,
+                    volumeNames: disk.volumeNames,
+                    category: disk.category,
+                    diskUUID: disk.diskUUID,
+                    mediaUUID: disk.mediaUUID,
+                    serial: live)
+    }
+
+    static func serialFromInfo(_ d: [String: Any]) -> String {
+        let keys = ["SerialNumber", "Serial Number", "USB Serial Number", "Serial"]
+        for key in keys {
+            if let value = d[key] as? String {
+                let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmed.isEmpty { return trimmed }
+            }
+        }
+        return ""
+    }
+
+    /// Walk IORegistry from the BSD media node to the first hardware serial.
+    static func hardwareSerial(bsdName: String) -> String {
+        guard let matching = IOBSDNameMatching(kIOMainPortDefault, 0, bsdName) else { return "" }
+        var service = IOServiceGetMatchingService(kIOMainPortDefault, matching)
+        while service != 0 {
+            if let serial = serialProperty(service) {
+                IOObjectRelease(service)
+                return serial
+            }
+            var parent: io_registry_entry_t = 0
+            let kr = IORegistryEntryGetParentEntry(service, kIOServicePlane, &parent)
+            IOObjectRelease(service)
+            if kr != KERN_SUCCESS { break }
+            service = parent
+        }
+        return ""
+    }
+
+    private static func serialProperty(_ service: io_registry_entry_t) -> String? {
+        let keys = ["USB Serial Number", "Serial Number", "kUSBSerialNumberString", "Serial"]
+        for key in keys {
+            if let cf = IORegistryEntryCreateCFProperty(service, key as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue() {
+                if let value = cf as? String {
+                    let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !trimmed.isEmpty { return trimmed }
+                }
+            }
+        }
+        if let cf = IORegistryEntryCreateCFProperty(service, "Device Characteristics" as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue(),
+           let dict = cf as? [String: Any],
+           let value = dict["Serial Number"] as? String {
+            let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty { return trimmed }
+        }
+        return nil
     }
 
     /// Re-read the live disk and abort if it is gone, swapped, internal, or a system disk.
@@ -312,6 +398,8 @@ enum DiskScanner {
             ?? "Unknown device").trimmingCharacters(in: .whitespaces)
         let diskUUID = (d["DiskUUID"] as? String) ?? ""
         let mediaUUID = (d["MediaUUID"] as? String) ?? ""
+        var serial = serialFromInfo(d)
+        if serial.isEmpty { serial = hardwareSerial(bsdName: disk.id) }
         let isInternal = (d["Internal"] as? Bool) ?? false
         let removable = (d["RemovableMedia"] as? Bool)
             ?? (d["Removable"] as? Bool)
@@ -319,7 +407,13 @@ enum DiskScanner {
             ?? false
         let bootWholes = bootWholeDisks()
 
+        if !disk.hasStableIdentity || (diskUUID.isEmpty && mediaUUID.isEmpty && serial.isEmpty) {
+            return "\(disk.devNode) has no stable identifier (disk UUID, media UUID, or hardware serial)."
+        }
         if diskUUID != disk.diskUUID || mediaUUID != disk.mediaUUID {
+            return "\(disk.devNode) is not the same device that was selected."
+        }
+        if serial != disk.serial {
             return "\(disk.devNode) is not the same device that was selected."
         }
         if size != disk.sizeBytes {

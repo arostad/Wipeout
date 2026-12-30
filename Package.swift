@@ -19,6 +19,7 @@ let package = Package(
                 "resources",
                 "Tests",
                 "build",
+                "SerialTool.swift",
             ],
             sources: [
                 "Disk.swift",
@@ -26,6 +27,7 @@ let package = Package(
             ],
             linkerSettings: [
                 .linkedFramework("DiskArbitration"),
+                .linkedFramework("IOKit"),
             ]
         ),
         .testTarget(

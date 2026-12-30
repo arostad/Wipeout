@@ -327,6 +327,29 @@ final class FormatRunner: ObservableObject {
         "~/Library/Application Support/Wipeout/Shell.efi"
     }
 
+    /// Copy the serial helper next to the staged script so the elevated re-check
+    /// can read the same IORegistry serial as the app.
+    static func stageSerialHelper(beside scriptURL: URL) -> URL? {
+        let candidates = [
+            Bundle.main.bundleURL.appendingPathComponent("Contents/MacOS/wipeout-id"),
+            URL(fileURLWithPath: CommandLine.arguments[0]).deletingLastPathComponent().appendingPathComponent("wipeout-id"),
+        ]
+        guard let source = candidates.first(where: { FileManager.default.isExecutableFile(atPath: $0.path) }) else {
+            return nil
+        }
+        let dest = scriptURL.deletingLastPathComponent().appendingPathComponent("wipeout-id-\(UUID().uuidString)")
+        do {
+            if FileManager.default.fileExists(atPath: dest.path) {
+                try FileManager.default.removeItem(at: dest)
+            }
+            try FileManager.default.copyItem(at: source, to: dest)
+            try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: dest.path)
+            return dest
+        } catch {
+            return nil
+        }
+    }
+
     // MARK: Public
 
     func clear() {
@@ -368,6 +391,10 @@ final class FormatRunner: ObservableObject {
             emit(.error, "Refused: \(disk.devNode) is an internal fixed disk.")
             return
         }
+        guard disk.hasStableIdentity else {
+            emit(.error, "Refused: \(disk.devNode) has no stable identifier (disk UUID, media UUID, or hardware serial).")
+            return
+        }
         if let reason = DiskScanner.verifyTarget(disk) {
             emit(.error, "Refused: \(reason)")
             return
@@ -391,7 +418,7 @@ final class FormatRunner: ObservableObject {
         let envURL = tmp.appendingPathComponent("wipeout-\(token).env")
         let logFileURL = tmp.appendingPathComponent("wipeout-\(token).log")
 
-        let environment = FormatRunner.scriptEnvironment(
+        var environment = FormatRunner.scriptEnvironment(
             disk: disk,
             fs: fs,
             volumeName: label,
@@ -401,6 +428,9 @@ final class FormatRunner: ObservableObject {
             logPath: logFileURL.path,
             filesystemType: fs.diskutilType(ntfsPersonality: ntfsFormatter?.personality)
         )
+        if let helper = FormatRunner.stageSerialHelper(beside: scriptURL) {
+            environment["WIPEOUT_ID_HELPER"] = helper.path
+        }
         let body = FormatRunner.scriptBody()
         do {
             try body.write(to: scriptURL, atomically: true, encoding: .utf8)
@@ -759,6 +789,7 @@ final class FormatRunner: ObservableObject {
             "WIPEOUT_NTFS_NOTE": (fs == .exfat && scheme == "MBR") ? "1" : "0",
             "WIPEOUT_DISK_UUID": disk.diskUUID,
             "WIPEOUT_MEDIA_UUID": disk.mediaUUID,
+            "WIPEOUT_SERIAL": disk.serial,
         ]
     }
 
@@ -793,6 +824,7 @@ final class FormatRunner: ObservableObject {
         NTFS_NOTE="${WIPEOUT_NTFS_NOTE:-0}"
         EXPECT_DISK_UUID="${WIPEOUT_DISK_UUID:-}"
         EXPECT_MEDIA_UUID="${WIPEOUT_MEDIA_UUID:-}"
+        EXPECT_SERIAL="${WIPEOUT_SERIAL:-}"
         MB=$(( SIZE / 1048576 ))
 
         step() { echo "@@STEP $*"; }
@@ -831,10 +863,27 @@ final class FormatRunner: ObservableObject {
           if [ -z "$media" ]; then media=$(plist_raw "$info" IORegistryEntryName); fi
           media="${media#"${media%%[![:space:]]*}"}"
           media="${media%"${media##*[![:space:]]}"}"
+          serial=$(plist_raw "$info" SerialNumber)
+          if [ -z "$serial" ]; then serial=$(plist_raw "$info" "Serial Number"); fi
+          if [ -z "$serial" ] && [ -n "${WIPEOUT_ID_HELPER:-}" ] && [ -x "$WIPEOUT_ID_HELPER" ]; then
+            serial=$("$WIPEOUT_ID_HELPER" "$NAME" 2>/dev/null || true)
+          fi
           internal=$(plist_raw "$info" Internal)
           removable=$(plist_raw "$info" RemovableMedia)
           if [ -z "$removable" ]; then removable=$(plist_raw "$info" Removable); fi
+          if [ -z "$uuid" ] && [ -z "$media_uuid" ] && [ -z "$serial" ]; then
+            err "Refused: ${NAME} has no stable identifier (disk UUID, media UUID, or hardware serial)."
+            exit 24
+          fi
+          if [ -z "$EXPECT_DISK_UUID" ] && [ -z "$EXPECT_MEDIA_UUID" ] && [ -z "$EXPECT_SERIAL" ]; then
+            err "Refused: ${NAME} has no stable identifier (disk UUID, media UUID, or hardware serial)."
+            exit 24
+          fi
           if [ "$uuid" != "$EXPECT_DISK_UUID" ] || [ "$media_uuid" != "$EXPECT_MEDIA_UUID" ]; then
+            err "Refused: ${NAME} is not the same device that was selected."
+            exit 21
+          fi
+          if [ "$serial" != "$EXPECT_SERIAL" ]; then
             err "Refused: ${NAME} is not the same device that was selected."
             exit 21
           fi

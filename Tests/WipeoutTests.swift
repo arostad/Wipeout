@@ -80,6 +80,8 @@ final class WipeoutTests: XCTestCase {
         XCTAssertFalse(usb.isInternal)
         XCTAssertTrue(usb.isRemovable)
         XCTAssertTrue(usb.canWipe)
+        XCTAssertTrue(usb.hasStableIdentity)
+        XCTAssertTrue(usb.stableIDLabel.contains(usb.diskUUID))
 
         let sd = try XCTUnwrap(DiskScanner.disk(
             from: try fixture("internal-sd-disk6-info.plist"),
@@ -118,6 +120,7 @@ final class WipeoutTests: XCTestCase {
         XCTAssertFalse(script.contains("/dev/disk4"))
         XCTAssertFalse(script.contains("SanDisk"))
         XCTAssertTrue(script.contains("verify_target"))
+        XCTAssertTrue(script.contains("WIPEOUT_SERIAL"))
         XCTAssertTrue(script.contains("Couldn't clear the old partition map. Stopping"))
     }
 
@@ -220,5 +223,31 @@ final class WipeoutTests: XCTestCase {
         XCTAssertEqual(cleared.selectedID, "")
         XCTAssertEqual(cleared.selectedIdentity, "")
         XCTAssertTrue(cleared.clearedBecauseChanged)
+    }
+
+    func testSerialIsPartOfIdentityAndNoStableIDCannotWipe() throws {
+        let serialOnly = try XCTUnwrap(DiskScanner.disk(
+            from: try fixture("usb-disk4-serial-only.plist"),
+            ident: "disk4",
+            volumes: [],
+            bootWholes: []
+        ))
+        XCTAssertTrue(serialOnly.diskUUID.isEmpty)
+        XCTAssertTrue(serialOnly.mediaUUID.isEmpty)
+        XCTAssertEqual(serialOnly.serial, "USBSTICKSERIAL01")
+        XCTAssertTrue(serialOnly.hasStableIdentity)
+        XCTAssertTrue(serialOnly.canWipe)
+        XCTAssertEqual(serialOnly.stableIDLabel, "Serial USBSTICKSERIAL01")
+        XCTAssertTrue(serialOnly.identityKey.contains("USBSTICKSERIAL01"))
+
+        let unstable = try XCTUnwrap(DiskScanner.disk(
+            from: try fixture("usb-disk4-no-stable-id.plist"),
+            ident: "disk4",
+            volumes: [],
+            bootWholes: []
+        ))
+        XCTAssertFalse(unstable.hasStableIdentity)
+        XCTAssertFalse(unstable.canWipe)
+        XCTAssertEqual(unstable.stableIDLabel, "none")
     }
 }

@@ -18,7 +18,8 @@ enum HostileMediaNameCheck {
             volumeNames: ["UNTITLED"],
             category: .usb,
             diskUUID: "AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE",
-            mediaUUID: "11111111-2222-3333-4444-555555555555"
+            mediaUUID: "11111111-2222-3333-4444-555555555555",
+            serial: "SANDISK123"
         )
 
         let script = FormatRunner.scriptBody()

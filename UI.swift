@@ -474,6 +474,9 @@ struct ContentView: View {
         if d.isInternalFixed {
             return "\(d.devNode) is an internal fixed disk. Formatting is blocked."
         }
+        if !d.hasStableIdentity {
+            return "\(d.devNode) has no stable identifier (disk UUID, media UUID, or hardware serial). Formatting is blocked."
+        }
         return "Idle. \(d.devNode) is selected. Choose a format, then click Erase & Format."
     }
 
@@ -534,6 +537,10 @@ struct ContentView: View {
                         Text("Internal removable media selected. Verify the identifier before continuing.")
                             .font(.caption).bold()
                             .foregroundColor(.wipeoutWarning)
+                    } else if !d.hasStableIdentity {
+                        Text("This disk has no stable identifier (disk UUID, media UUID, or hardware serial). Formatting is blocked.")
+                            .font(.caption).bold()
+                            .foregroundColor(.wipeoutError)
                     }
                 }
             }
@@ -775,6 +782,7 @@ struct ContentView: View {
             if let d = selected {
                 Text("""
                 \(d.mediaName) — \(d.sizeString)
+                Stable ID: \(d.stableIDLabel)
                 Volumes: \(d.volumeSummary)
 
                 Every partition on this device will be destroyed and replaced with one \(fs.diskutilType(ntfsPersonality: runner.ntfsFormatter?.personality)) partition named \(FormatRunner.sanitize(volumeName, for: fs)) on \(fs.allowsSchemeOverride ? uefiScheme : fs.scheme).\(deepWipe ? "\n\nDeep wipe is on: \(deepWipeEstimate)" : "")
