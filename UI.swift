@@ -313,12 +313,10 @@ private struct AboutView: View {
                     HStack(spacing: 0) {
                         Text("App created by ")
                         Link(BuildInfo.author, destination: URL(string: BuildInfo.githubURL)!)
-                        Text(".")
                     }
                     HStack(spacing: 0) {
                         Text("Released under the ")
                         Link("MIT License", destination: licenseURL)
-                        Text(".")
                     }
                 }
 
