@@ -468,15 +468,31 @@ struct ContentView: View {
                         .disabled(runner.isRunning)
                 }
 
-                Picker("", selection: $selectedID) {
+                Menu {
                     if visibleDisks.isEmpty {
-                        Text("No eligible devices found").tag("")
+                        Text("No eligible devices found")
                     }
                     ForEach(visibleDisks) { d in
-                        Text(d.menuLabel).tag(d.id)
+                        Button(d.menuLabel) { selectedID = d.id }
                     }
+                } label: {
+                    HStack(spacing: 8) {
+                        Text(selected?.menuLabel ?? (visibleDisks.isEmpty ? "No eligible devices found" : "Pick a drive"))
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                        Spacer(minLength: 8)
+                        Image(systemName: "chevron.up.chevron.down")
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Color(nsColor: .controlBackgroundColor))
+                    .overlay(RoundedRectangle(cornerRadius: 5).stroke(Color.secondary.opacity(0.35)))
+                    .clipShape(RoundedRectangle(cornerRadius: 5))
                 }
-                .labelsHidden()
+                .menuStyle(.borderlessButton)
                 .disabled(runner.isRunning)
 
                 if let d = selected {
