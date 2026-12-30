@@ -8,5 +8,5 @@ swiftc -parse-as-library \
   -framework DiskArbitration \
   -framework IOKit \
   -o "$out" \
-  Disk.swift FormatRunner.swift Tests/HostileMediaNameCheck.swift
+  Sources/WipeoutCore/Disk.swift Sources/WipeoutCore/FormatRunner.swift Tests/HostileMediaNameCheck.swift
 "$out"

@@ -7,24 +7,7 @@ let package = Package(
     targets: [
         .target(
             name: "WipeoutCore",
-            path: ".",
-            exclude: [
-                "UI.swift",
-                "UpdateChecker.swift",
-                "Version.swift",
-                "build.sh",
-                "README.md",
-                "LICENSE",
-                "icon",
-                "resources",
-                "Tests",
-                "build",
-                "SerialTool.swift",
-            ],
-            sources: [
-                "Disk.swift",
-                "FormatRunner.swift",
-            ],
+            path: "Sources/WipeoutCore",
             linkerSettings: [
                 .linkedFramework("DiskArbitration"),
                 .linkedFramework("IOKit"),

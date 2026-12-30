@@ -36,7 +36,7 @@ enum BuildInfo {
 }
 VERSRC
 
-SOURCES=(Disk.swift FormatRunner.swift UpdateChecker.swift UI.swift Version.swift)
+SOURCES=(Sources/WipeoutCore/Disk.swift Sources/WipeoutCore/FormatRunner.swift UpdateChecker.swift UI.swift Version.swift)
 for f in "${SOURCES[@]}"; do
   [ -f "$f" ] || { echo "missing source: $f"; exit 1; }
 done
@@ -60,7 +60,7 @@ swiftc -O -parse-as-library \
   -framework DiskArbitration \
   -framework IOKit \
   -o "${APP_DIR}/Contents/MacOS/wipeout-id" \
-  Disk.swift SerialTool.swift
+  Sources/WipeoutCore/Disk.swift SerialTool.swift
 
 cat > "${APP_DIR}/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
