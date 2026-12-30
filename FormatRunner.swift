@@ -870,8 +870,9 @@ final class FormatRunner: ObservableObject {
         step "Clearing the old partition map…"
         verify_target
         run diskutil eraseDisk free NONE "$SCHEME" "$DISK"
-        if [ $? -ne 0 ]; then
-          warn "Couldn't clear the old partition map; continuing to format anyway."
+        if [ $? -ne 0 ] && [ "$DRY" -eq 0 ]; then
+          err "Couldn't clear the old partition map. Stopping so the disk is not left in a partial state."
+          exit 13
         fi
 
         if [ "$DEEP" -eq 1 ]; then
