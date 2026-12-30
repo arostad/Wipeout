@@ -712,6 +712,9 @@ struct ContentView: View {
         .onChange(of: selectedID) { newValue in
             selectedIdentity = disks.first(where: { $0.id == newValue })?.identityKey ?? ""
         }
+        .onChange(of: showInternal) { _ in
+            reconcileSelection()
+        }
         .onChange(of: diskMonitor.generation) { _ in
             rescanAfterHardwareChange()
         }
@@ -860,6 +863,18 @@ struct ContentView: View {
                 ?? ""
         }
         selectedIdentity = visible.first(where: { $0.id == selectedID })?.identityKey ?? ""
+    }
+
+    /// Keep the picker on a visible disk after Show internal disks changes.
+    private func reconcileSelection() {
+        if visibleDisks.first(where: { $0.id == selectedID }) != nil {
+            selectedIdentity = visibleDisks.first(where: { $0.id == selectedID })?.identityKey ?? ""
+            return
+        }
+        selectedID = visibleDisks.first(where: { $0.canWipe })?.id
+            ?? visibleDisks.first?.id
+            ?? ""
+        selectedIdentity = visibleDisks.first(where: { $0.id == selectedID })?.identityKey ?? ""
     }
 
     /// DiskArbitration refresh: keep the current pick only when the same device is still present.
