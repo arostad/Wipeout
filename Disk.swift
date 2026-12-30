@@ -112,8 +112,9 @@ struct Disk: Identifiable, Hashable {
     }
 
     var menuLabel: String {
-        let flag = isBootDisk ? "  ** SYSTEM DISK **" : ""
-        return "\(category.title) · \(id) · \(sizeString) · \(mediaName) [\(volumeSummary)]\(flag)"
+        let body = "\(category.title) · \(id) · \(sizeString) · \(mediaName) [\(volumeSummary)]"
+        if isBootDisk { return "** SYSTEM DISK ** · \(body)" }
+        return body
     }
 
     var detailLine: String {

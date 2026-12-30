@@ -49,6 +49,7 @@ final class WipeoutTests: XCTestCase {
         XCTAssertTrue(disks[0].isBootDisk)
         XCTAssertTrue(disks[0].isInternal)
         XCTAssertFalse(disks[0].canWipe)
+        XCTAssertTrue(disks[0].menuLabel.hasPrefix("** SYSTEM DISK **"), disks[0].menuLabel)
         XCTAssertFalse(disks[0].busProtocol.trimmingCharacters(in: .whitespaces).isEmpty)
         XCTAssertFalse(disks[0].detailLine.contains("  |    |  "))
     }

@@ -493,35 +493,19 @@ struct ContentView: View {
                         .disabled(runner.isRunning)
                 }
 
-                Menu {
-                    if visibleDisks.isEmpty {
-                        Text("No eligible devices found")
-                    }
-                    ForEach(visibleDisks) { d in
-                        Button(d.menuLabel) { selectedID = d.id }
-                    }
-                } label: {
-                    HStack(spacing: 8) {
-                        Text(selected?.menuLabel ?? (visibleDisks.isEmpty ? "No eligible devices found" : "Pick a drive"))
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                        Spacer(minLength: 8)
-                        Image(systemName: "chevron.up.chevron.down")
-                            .font(.caption)
-                            .foregroundColor(.secondary)
-                    }
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 4)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(Color(nsColor: .controlBackgroundColor))
-                    .overlay(RoundedRectangle(cornerRadius: 5).stroke(Color.secondary.opacity(0.35)))
-                    .clipShape(RoundedRectangle(cornerRadius: 5))
-                }
-                .menuStyle(.borderlessButton)
-                .disabled(runner.isRunning)
+                FullWidthDiskPicker(
+                    disks: visibleDisks,
+                    selectedID: $selectedID,
+                    enabled: !runner.isRunning
+                )
+                .frame(maxWidth: .infinity, minHeight: 24, alignment: .leading)
 
                 if let d = selected {
+                    if d.isBootDisk {
+                        Text("** SYSTEM DISK **")
+                            .font(.caption).bold()
+                            .foregroundColor(.wipeoutError)
+                    }
                     Text(d.detailLine)
                         .font(.caption)
                         .foregroundColor(.secondary)
@@ -1051,6 +1035,69 @@ private struct OutcomeBanner: View {
         case .success, .ejected: return .wipeoutSuccess
         case .preview: return .secondary
         case .failure: return .wipeoutError
+        }
+    }
+}
+
+/// AppKit popup that takes the proposed width. SwiftUI Menu and Picker hug
+/// their titles on macOS, which left the empty picker short and truncated
+/// the closed SYSTEM DISK label.
+private struct FullWidthDiskPicker: NSViewRepresentable {
+    let disks: [Disk]
+    @Binding var selectedID: String
+    var enabled: Bool
+
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    func makeNSView(context: Context) -> NSPopUpButton {
+        let button = NSPopUpButton(frame: .zero, pullsDown: false)
+        button.target = context.coordinator
+        button.action = #selector(Coordinator.changed(_:))
+        button.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        button.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        (button.cell as? NSPopUpButtonCell)?.lineBreakMode = .byTruncatingMiddle
+        button.setAccessibilityTitle("Device")
+        return button
+    }
+
+    func updateNSView(_ button: NSPopUpButton, context: Context) {
+        context.coordinator.parent = self
+        let titles = disks.map(\.menuLabel)
+        let ids = disks.map(\.id)
+        let placeholder = disks.isEmpty ? "No eligible devices found" : "Pick a drive"
+        if button.itemTitles != [placeholder] + titles {
+            button.removeAllItems()
+            button.addItem(withTitle: placeholder)
+            button.lastItem?.representedObject = ""
+            for (id, title) in zip(ids, titles) {
+                button.addItem(withTitle: title)
+                button.lastItem?.representedObject = id
+            }
+        }
+        if disks.isEmpty {
+            button.selectItem(at: 0)
+            button.isEnabled = false
+        } else {
+            button.isEnabled = enabled
+            if let index = ids.firstIndex(of: selectedID) {
+                button.selectItem(at: index + 1)
+            } else {
+                button.selectItem(at: 0)
+            }
+        }
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSPopUpButton, context: Context) -> CGSize? {
+        let height = nsView.intrinsicContentSize.height
+        let width = proposal.width ?? nsView.intrinsicContentSize.width
+        return CGSize(width: width, height: height)
+    }
+
+    final class Coordinator: NSObject {
+        var parent: FullWidthDiskPicker
+        init(_ parent: FullWidthDiskPicker) { self.parent = parent }
+        @objc func changed(_ sender: NSPopUpButton) {
+            parent.selectedID = (sender.selectedItem?.representedObject as? String) ?? ""
         }
     }
 }
