@@ -113,6 +113,7 @@ enum DiskScanner {
 
     static func scan() -> [Disk] {
         let listed = shell("/usr/sbin/diskutil", ["list", "-plist", "physical"])
+        let listedAll = shell("/usr/sbin/diskutil", ["list", "-plist"])
         var infoByIdent: [String: Data] = [:]
         if let root = plist(listed.out) {
             for ident in root["WholeDisks"] as? [String] ?? [] {
@@ -125,29 +126,27 @@ enum DiskScanner {
             let r = shell("/usr/sbin/diskutil", ["info", "-plist", mount])
             if r.status == 0 { bootPlists.append(r.out) }
         }
-        return scan(listPlist: listed.out, infoPlists: infoByIdent, bootMountPlists: bootPlists)
+        return scan(listPlist: listed.out, infoPlists: infoByIdent, bootMountPlists: bootPlists, allDisksPlist: listedAll.out)
     }
 
     /// Parse recorded `diskutil` plists. Used by the live scanner and by tests.
-    static func scan(listPlist: Data, infoPlists: [String: Data], bootMountPlists: [Data]) -> [Disk] {
+    static func scan(listPlist: Data, infoPlists: [String: Data], bootMountPlists: [Data], allDisksPlist: Data? = nil) -> [Disk] {
         let bootWholes = bootWholeDisks(from: bootMountPlists)
         var volumesByDisk: [String: [String]] = [:]
         var wholeDisks: [String] = []
 
         if let root = plist(listPlist) {
             wholeDisks = root["WholeDisks"] as? [String] ?? []
-            if let all = root["AllDisksAndPartitions"] as? [[String: Any]] {
-                for entry in all {
-                    guard let ident = entry["DeviceIdentifier"] as? String else { continue }
-                    var names: [String] = []
-                    if let parts = entry["Partitions"] as? [[String: Any]] {
-                        names += parts.compactMap { $0["VolumeName"] as? String }
-                    }
-                    if let apfs = entry["APFSVolumes"] as? [[String: Any]] {
-                        names += apfs.compactMap { $0["VolumeName"] as? String }
-                    }
-                    volumesByDisk[ident] = names
+            volumesByDisk = volumeNames(from: root)
+        }
+        if let allDisksPlist, let allRoot = plist(allDisksPlist) {
+            let apfsNames = apfsVolumeNamesByPhysicalDisk(from: allRoot)
+            for (ident, names) in apfsNames {
+                var existing = volumesByDisk[ident] ?? []
+                for name in names where !existing.contains(name) {
+                    existing.append(name)
                 }
+                volumesByDisk[ident] = existing
             }
         }
 
@@ -165,6 +164,51 @@ enum DiskScanner {
             if $0.category != $1.category { return $0.category < $1.category }
             return numericSuffix($0.id) < numericSuffix($1.id)
         }
+    }
+
+    private static func volumeNames(from root: [String: Any]) -> [String: [String]] {
+        var volumesByDisk: [String: [String]] = [:]
+        if let all = root["AllDisksAndPartitions"] as? [[String: Any]] {
+            for entry in all {
+                guard let ident = entry["DeviceIdentifier"] as? String else { continue }
+                var names: [String] = []
+                if let parts = entry["Partitions"] as? [[String: Any]] {
+                    names += parts.compactMap { $0["VolumeName"] as? String }
+                }
+                if let apfs = entry["APFSVolumes"] as? [[String: Any]] {
+                    names += apfs.compactMap { $0["VolumeName"] as? String }
+                }
+                volumesByDisk[ident] = names
+            }
+        }
+        return volumesByDisk
+    }
+
+    /// APFS volume names live on the synthesized container, not the physical disk.
+    static func apfsVolumeNamesByPhysicalDisk(from root: [String: Any]) -> [String: [String]] {
+        var out: [String: [String]] = [:]
+        guard let all = root["AllDisksAndPartitions"] as? [[String: Any]] else { return out }
+        for entry in all {
+            guard let stores = entry["APFSPhysicalStores"] as? [[String: Any]],
+                  let volumes = entry["APFSVolumes"] as? [[String: Any]] else { continue }
+            var names: [String] = []
+            for volume in volumes {
+                if (volume["OSInternal"] as? Bool) == true { continue }
+                if let name = volume["VolumeName"] as? String, !name.isEmpty, !names.contains(name) {
+                    names.append(name)
+                }
+            }
+            for store in stores {
+                guard let dev = (store["DeviceIdentifier"] as? String) ?? (store["APFSPhysicalStore"] as? String) else { continue }
+                let wholeIdent = whole(dev)
+                var existing = out[wholeIdent] ?? []
+                for name in names where !existing.contains(name) {
+                    existing.append(name)
+                }
+                out[wholeIdent] = existing
+            }
+        }
+        return out
     }
 
     static func disk(from infoData: Data, ident: String, volumes: [String], bootWholes: Set<String>) -> Disk? {

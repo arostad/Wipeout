@@ -53,6 +53,21 @@ final class WipeoutTests: XCTestCase {
         XCTAssertFalse(disks[0].canWipe)
     }
 
+    func testAPFSVolumeNamesComeFromTheContainer() throws {
+        let disks = DiskScanner.scan(
+            listPlist: try fixture("vm-list-physical.plist"),
+            infoPlists: ["disk0": try fixture("vm-disk0-info.plist")],
+            bootMountPlists: [
+                try fixture("vm-root-info.plist"),
+                try fixture("vm-data-info.plist"),
+            ],
+            allDisksPlist: try fixture("vm-list-all.plist")
+        )
+        XCTAssertEqual(disks.count, 1)
+        XCTAssertTrue(disks[0].volumeNames.contains("Macintosh HD"), "volumes: \(disks[0].volumeNames)")
+        XCTAssertFalse(disks[0].volumeSummary == "no readable volumes")
+    }
+
     func testInternalAndRemovableRules() throws {
         let usb = try XCTUnwrap(DiskScanner.disk(
             from: try fixture("usb-disk4-info.plist"),
