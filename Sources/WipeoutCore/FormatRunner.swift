@@ -308,6 +308,7 @@ final class FormatRunner: ObservableObject {
         let key: String
         let scriptURL: URL
         let envURL: URL
+        let helperURL: URL?
         let environment: [String: String]
         var elevated: Bool
         var attemptStartOffset: UInt64
@@ -428,8 +429,9 @@ final class FormatRunner: ObservableObject {
             logPath: logFileURL.path,
             filesystemType: fs.diskutilType(ntfsPersonality: ntfsFormatter?.personality)
         )
-        if let helper = FormatRunner.stageSerialHelper(beside: scriptURL) {
-            environment["WIPEOUT_ID_HELPER"] = helper.path
+        let helperURL = FormatRunner.stageSerialHelper(beside: scriptURL)
+        if let helperURL {
+            environment["WIPEOUT_ID_HELPER"] = helperURL.path
         }
         let body = FormatRunner.scriptBody()
         do {
@@ -437,6 +439,7 @@ final class FormatRunner: ObservableObject {
             try FormatRunner.envFileBody(environment).write(to: envURL, atomically: true, encoding: .utf8)
             FileManager.default.createFile(atPath: logFileURL.path, contents: nil)
         } catch {
+            FormatRunner.removeStagedJobFiles(scriptURL: scriptURL, envURL: envURL, helperURL: helperURL)
             emit(.error, "Could not stage the format script: \(error.localizedDescription)")
             return
         }
@@ -452,8 +455,8 @@ final class FormatRunner: ObservableObject {
         partial = ""
         logURL = logFileURL
         job = Job(disk: disk, fs: fs, label: label, scheme: scheme, dryRun: dryRun,
-                  key: settingsKey, scriptURL: scriptURL, envURL: envURL, environment: environment,
-                  elevated: false, attemptStartOffset: 0)
+                  key: settingsKey, scriptURL: scriptURL, envURL: envURL, helperURL: helperURL,
+                  environment: environment, elevated: false, attemptStartOffset: 0)
         startTail()
         runAttempt()
     }
@@ -579,11 +582,19 @@ final class FormatRunner: ObservableObject {
 
     private func cleanupJob() {
         if let j = job {
-            try? FileManager.default.removeItem(at: j.scriptURL)
-            try? FileManager.default.removeItem(at: j.envURL)
+            FormatRunner.removeStagedJobFiles(scriptURL: j.scriptURL, envURL: j.envURL, helperURL: j.helperURL)
         }
         job = nil
         isRunning = false
+    }
+
+    /// Remove the staged script, env sidecar, and serial helper for one job.
+    static func removeStagedJobFiles(scriptURL: URL, envURL: URL, helperURL: URL?) {
+        try? FileManager.default.removeItem(at: scriptURL)
+        try? FileManager.default.removeItem(at: envURL)
+        if let helperURL {
+            try? FileManager.default.removeItem(at: helperURL)
+        }
     }
 
     /// True when this attempt's output looks like macOS refused for lack of privilege.

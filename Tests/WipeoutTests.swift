@@ -452,4 +452,24 @@ final class WipeoutTests: XCTestCase {
             "/dev/disk0 has no stable identifier (disk UUID, media UUID, or hardware serial)."
         )
     }
+
+    func testCleanupRemovesTheStagedSerialHelper() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("wipeout-d8-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let scriptURL = dir.appendingPathComponent("wipeout-job.sh")
+        let envURL = dir.appendingPathComponent("wipeout-job.env")
+        let helperURL = dir.appendingPathComponent("wipeout-id-\(UUID().uuidString)")
+        try "script".write(to: scriptURL, atomically: true, encoding: .utf8)
+        try "env".write(to: envURL, atomically: true, encoding: .utf8)
+        try "helper".write(to: helperURL, atomically: true, encoding: .utf8)
+
+        FormatRunner.removeStagedJobFiles(scriptURL: scriptURL, envURL: envURL, helperURL: helperURL)
+
+        XCTAssertFalse(FileManager.default.fileExists(atPath: scriptURL.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: envURL.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: helperURL.path))
+    }
 }
