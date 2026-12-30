@@ -8,10 +8,8 @@ final class WipeoutTests: XCTestCase {
             ?? Bundle.module.url(forResource: (name as NSString).deletingPathExtension,
                                  withExtension: (name as NSString).pathExtension,
                                  subdirectory: "Fixtures")
-        guard let url else {
-            throw XCTSkip("missing fixture \(name)")
-        }
-        return try Data(contentsOf: url)
+        let fixtureURL = try XCTUnwrap(url, "missing fixture \(name)")
+        return try Data(contentsOf: fixtureURL)
     }
 
     func testDiskFilteringDropsVirtualDisks() throws {
