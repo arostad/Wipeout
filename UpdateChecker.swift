@@ -228,12 +228,18 @@ enum UpdateChecker {
         "release-assets.githubusercontent.com",
     ]
 
+    /// CI and automated runs set WIPEOUT_SKIP_UPDATE_PING=1 so the Worker is not counted.
+    static var skipUpdatePing: Bool {
+        ProcessInfo.processInfo.environment["WIPEOUT_SKIP_UPDATE_PING"] == "1"
+    }
+
     static func check() async -> UpdateInfo {
         let current = NumericVersion(BuildInfo.version)
         var lastRemoteText = ""
         var lastError = "Could not read the latest version."
 
-        for url in [workerVersionURL, fallbackVersionURL] {
+        let urls = skipUpdatePing ? [fallbackVersionURL] : [workerVersionURL, fallbackVersionURL]
+        for url in urls {
             do {
                 let body = try await getSmall(url)
                 guard let text = String(data: body, encoding: .utf8) else {
