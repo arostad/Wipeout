@@ -1,0 +1,172 @@
+import XCTest
+@testable import WipeoutCore
+
+final class WipeoutTests: XCTestCase {
+
+    private func fixture(_ name: String) throws -> Data {
+        let url = Bundle.module.url(forResource: name, withExtension: nil, subdirectory: "Fixtures")
+            ?? Bundle.module.url(forResource: (name as NSString).deletingPathExtension,
+                                 withExtension: (name as NSString).pathExtension,
+                                 subdirectory: "Fixtures")
+        guard let url else {
+            throw XCTSkip("missing fixture \(name)")
+        }
+        return try Data(contentsOf: url)
+    }
+
+    func testDiskFilteringDropsVirtualDisks() throws {
+        let disks = DiskScanner.scan(
+            listPlist: try fixture("usb-list.plist"),
+            infoPlists: [
+                "disk4": try fixture("usb-disk4-info.plist"),
+                "disk5": try fixture("virtual-disk5-info.plist"),
+                "disk6": try fixture("internal-sd-disk6-info.plist"),
+                "disk7": try fixture("internal-fixed-disk7-info.plist"),
+            ],
+            bootMountPlists: []
+        )
+        XCTAssertEqual(disks.map(\.id), ["disk4", "disk6", "disk7"])
+        XCTAssertFalse(disks.contains(where: { $0.id == "disk5" }))
+        XCTAssertEqual(disks.first(where: { $0.id == "disk4" })?.category, .usb)
+        XCTAssertEqual(disks.first(where: { $0.id == "disk4" })?.volumeNames, ["UNTITLED"])
+    }
+
+    func testBootDiskDetectionUsesAPFSPhysicalStores() throws {
+        let boot = DiskScanner.bootWholeDisks(from: [
+            try fixture("vm-root-info.plist"),
+            try fixture("vm-data-info.plist"),
+        ])
+        XCTAssertTrue(boot.contains("disk0"), "boot wholes: \(boot)")
+
+        let disks = DiskScanner.scan(
+            listPlist: try fixture("vm-list-physical.plist"),
+            infoPlists: ["disk0": try fixture("vm-disk0-info.plist")],
+            bootMountPlists: [
+                try fixture("vm-root-info.plist"),
+                try fixture("vm-data-info.plist"),
+            ]
+        )
+        XCTAssertEqual(disks.count, 1)
+        XCTAssertEqual(disks[0].id, "disk0")
+        XCTAssertTrue(disks[0].isBootDisk)
+        XCTAssertTrue(disks[0].isInternal)
+        XCTAssertFalse(disks[0].canWipe)
+    }
+
+    func testInternalAndRemovableRules() throws {
+        let usb = try XCTUnwrap(DiskScanner.disk(
+            from: try fixture("usb-disk4-info.plist"),
+            ident: "disk4",
+            volumes: [],
+            bootWholes: []
+        ))
+        XCTAssertFalse(usb.isInternal)
+        XCTAssertTrue(usb.isRemovable)
+        XCTAssertTrue(usb.canWipe)
+
+        let sd = try XCTUnwrap(DiskScanner.disk(
+            from: try fixture("internal-sd-disk6-info.plist"),
+            ident: "disk6",
+            volumes: [],
+            bootWholes: []
+        ))
+        XCTAssertTrue(sd.isInternal)
+        XCTAssertTrue(sd.isRemovable)
+        XCTAssertFalse(sd.isInternalFixed)
+        XCTAssertTrue(sd.canWipe)
+        XCTAssertEqual(sd.category, .sdCard)
+
+        let fixed = try XCTUnwrap(DiskScanner.disk(
+            from: try fixture("internal-fixed-disk7-info.plist"),
+            ident: "disk7",
+            volumes: [],
+            bootWholes: []
+        ))
+        XCTAssertTrue(fixed.isInternalFixed)
+        XCTAssertFalse(fixed.canWipe)
+    }
+
+    func testLabelSanitizing() {
+        XCTAssertEqual(FormatRunner.sanitize("  ubuntu 22! ", for: .exfat), "UBUNTU22")
+        XCTAssertEqual(FormatRunner.sanitize("", for: .fat32), "UNTITLED")
+        XCTAssertEqual(FormatRunner.sanitize("My Volume Name That Is Long", for: .exfat), "MYVOLUMENAM")
+        XCTAssertEqual(FormatRunner.sanitize("Hello World", for: .apfs), "HelloWorld")
+        XCTAssertEqual(FormatRunner.sanitize("ok-label_1", for: .hfsPlus), "ok-label_1")
+    }
+
+    func testScriptGenerationDoesNotInterpolateJobValues() {
+        let script = FormatRunner.scriptBody()
+        XCTAssertTrue(script.contains("WIPEOUT_DISK"))
+        XCTAssertTrue(script.contains("WIPEOUT_MEDIA"))
+        XCTAssertFalse(script.contains("/dev/disk4"))
+        XCTAssertFalse(script.contains("SanDisk"))
+        XCTAssertTrue(script.contains("verify_target"))
+        XCTAssertTrue(script.contains("Couldn't clear the old partition map. Stopping"))
+    }
+
+    func testHostileMediaNameStaysOutOfTheScript() throws {
+        let hostile = #"USB"; $(touch /tmp/wipeout-h3-pwned); `id`; echo '"#
+        let disk = try XCTUnwrap(DiskScanner.disk(
+            from: try fixture("hostile-disk4-info.plist"),
+            ident: "disk4",
+            volumes: [],
+            bootWholes: []
+        ))
+        XCTAssertEqual(disk.mediaName, hostile)
+
+        let script = FormatRunner.scriptBody()
+        XCTAssertFalse(script.contains(hostile))
+        XCTAssertFalse(script.contains("$(touch"))
+        XCTAssertFalse(script.contains("`id`"))
+
+        let env = FormatRunner.scriptEnvironment(
+            disk: disk,
+            fs: .exfat,
+            volumeName: "USB",
+            dryRun: true,
+            deepWipe: false,
+            scheme: "MBR",
+            logPath: "/tmp/wipeout-h3.log"
+        )
+        XCTAssertEqual(env["WIPEOUT_MEDIA"], hostile)
+
+        let envBody = FormatRunner.envFileBody(env)
+        let envURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("wipeout-h3-\(UUID().uuidString).env")
+        try envBody.write(to: envURL, atomically: true, encoding: .utf8)
+        defer { try? FileManager.default.removeItem(at: envURL) }
+
+        let marker = "/tmp/wipeout-h3-pwned"
+        try? FileManager.default.removeItem(atPath: marker)
+        let probe = """
+        set -a
+        . \(FormatRunner.shellSingleQuoted(envURL.path))
+        set +a
+        printf '%s' "$WIPEOUT_MEDIA"
+        """
+        let result = shell("/bin/bash", ["-c", probe])
+        XCTAssertEqual(result.status, 0, result.err)
+        XCTAssertEqual(String(data: result.out, encoding: .utf8), hostile)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: marker))
+    }
+
+    func testSwappedDiskUnderTheSameBSDNameChangesIdentity() throws {
+        let original = try XCTUnwrap(DiskScanner.disk(
+            from: try fixture("usb-disk4-info.plist"),
+            ident: "disk4",
+            volumes: [],
+            bootWholes: []
+        ))
+        let swapped = try XCTUnwrap(DiskScanner.disk(
+            from: try fixture("usb-disk4-swapped-info.plist"),
+            ident: "disk4",
+            volumes: [],
+            bootWholes: []
+        ))
+        XCTAssertEqual(original.id, swapped.id)
+        XCTAssertNotEqual(original.identityKey, swapped.identityKey)
+        XCTAssertNotEqual(original.diskUUID, swapped.diskUUID)
+        XCTAssertNotEqual(original.sizeBytes, swapped.sizeBytes)
+        XCTAssertNotEqual(original.mediaName, swapped.mediaName)
+    }
+}

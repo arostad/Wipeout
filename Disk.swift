@@ -112,12 +112,29 @@ struct Disk: Identifiable, Hashable {
 enum DiskScanner {
 
     static func scan() -> [Disk] {
-        let bootWholes = bootWholeDisks()
+        let listed = shell("/usr/sbin/diskutil", ["list", "-plist", "physical"])
+        var infoByIdent: [String: Data] = [:]
+        if let root = plist(listed.out) {
+            for ident in root["WholeDisks"] as? [String] ?? [] {
+                let r = shell("/usr/sbin/diskutil", ["info", "-plist", "/dev/\(ident)"])
+                if r.status == 0 { infoByIdent[ident] = r.out }
+            }
+        }
+        var bootPlists: [Data] = []
+        for mount in ["/", "/System/Volumes/Data"] {
+            let r = shell("/usr/sbin/diskutil", ["info", "-plist", mount])
+            if r.status == 0 { bootPlists.append(r.out) }
+        }
+        return scan(listPlist: listed.out, infoPlists: infoByIdent, bootMountPlists: bootPlists)
+    }
+
+    /// Parse recorded `diskutil` plists. Used by the live scanner and by tests.
+    static func scan(listPlist: Data, infoPlists: [String: Data], bootMountPlists: [Data]) -> [Disk] {
+        let bootWholes = bootWholeDisks(from: bootMountPlists)
         var volumesByDisk: [String: [String]] = [:]
         var wholeDisks: [String] = []
 
-        let listed = shell("/usr/sbin/diskutil", ["list", "-plist", "physical"])
-        if let root = plist(listed.out) {
+        if let root = plist(listPlist) {
             wholeDisks = root["WholeDisks"] as? [String] ?? []
             if let all = root["AllDisksAndPartitions"] as? [[String: Any]] {
                 for entry in all {
@@ -136,7 +153,9 @@ enum DiskScanner {
 
         var result: [Disk] = []
         for ident in wholeDisks {
-            guard let disk = info(for: ident,
+            guard let infoData = infoPlists[ident],
+                  let disk = disk(from: infoData,
+                                  ident: ident,
                                   volumes: volumesByDisk[ident] ?? [],
                                   bootWholes: bootWholes) else { continue }
             result.append(disk)
@@ -148,9 +167,8 @@ enum DiskScanner {
         }
     }
 
-    private static func info(for ident: String, volumes: [String], bootWholes: Set<String>) -> Disk? {
-        let r = shell("/usr/sbin/diskutil", ["info", "-plist", "/dev/\(ident)"])
-        guard r.status == 0, let d = plist(r.out) else { return nil }
+    static func disk(from infoData: Data, ident: String, volumes: [String], bootWholes: Set<String>) -> Disk? {
+        guard let d = plist(infoData) else { return nil }
         if (d["VirtualOrPhysical"] as? String) == "Virtual" { return nil }
 
         let size = (d["Size"] as? NSNumber)?.int64Value
@@ -243,10 +261,18 @@ enum DiskScanner {
 
     /// Every whole disk that backs "/" — these are hard-blocked in the UI.
     static func bootWholeDisks() -> Set<String> {
-        var out = Set<String>()
+        var bootPlists: [Data] = []
         for mount in ["/", "/System/Volumes/Data"] {
             let r = shell("/usr/sbin/diskutil", ["info", "-plist", mount])
-            guard r.status == 0, let d = plist(r.out) else { continue }
+            if r.status == 0 { bootPlists.append(r.out) }
+        }
+        return bootWholeDisks(from: bootPlists)
+    }
+
+    static func bootWholeDisks(from bootMountPlists: [Data]) -> Set<String> {
+        var out = Set<String>()
+        for data in bootMountPlists {
+            guard let d = plist(data) else { continue }
             if let parent = d["ParentWholeDisk"] as? String { out.insert(whole(parent)) }
             if let ident = d["DeviceIdentifier"] as? String { out.insert(whole(ident)) }
             if let stores = d["APFSPhysicalStores"] as? [[String: Any]] {

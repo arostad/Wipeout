@@ -20,6 +20,9 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
+      - name: Run tests
+        run: swift test
+
       - name: Build Apple Silicon app
         run: ./build.sh
 
