@@ -892,13 +892,17 @@ struct ContentView: View {
         runner.refreshNTFSSupport()
         let found = DiskScanner.scan()
         disks = found
-        let visible = found.filter { showInternal || !$0.isInternal }
-        if visible.first(where: { $0.id == selectedID }) == nil {
-            selectedID = visible.first(where: { $0.category == .usb && !$0.isBootDisk })?.id
-                ?? visible.first(where: { !$0.isBootDisk })?.id
-                ?? ""
+        let result = DiskScanner.selectionAfterManualRescan(
+            previousID: selectedID,
+            previousIdentity: selectedIdentity,
+            disks: found,
+            showInternal: showInternal
+        )
+        selectedID = result.selectedID
+        selectedIdentity = result.selectedIdentity
+        if result.clearedBecauseChanged {
+            runner.appendLocal("The selected drive changed or was removed. Pick a drive again.")
         }
-        selectedIdentity = visible.first(where: { $0.id == selectedID })?.identityKey ?? ""
     }
 
     /// Keep the picker on a visible disk after Show internal disks changes.

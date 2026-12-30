@@ -166,6 +166,39 @@ enum DiskScanner {
         }
     }
 
+    /// Result of applying a Rescan or post-Eject refresh to the current pick.
+    struct RescanSelection: Equatable {
+        let selectedID: String
+        let selectedIdentity: String
+        /// True when a previous pick was dropped because the disk changed or vanished.
+        let clearedBecauseChanged: Bool
+    }
+
+    /// Keep the current pick only when the same identity is still present.
+    /// A swapped disk under the same BSD name clears the selection and does not
+    /// auto-pick a replacement. An empty previous selection may still auto-pick.
+    static func selectionAfterManualRescan(
+        previousID: String,
+        previousIdentity: String,
+        disks: [Disk],
+        showInternal: Bool
+    ) -> RescanSelection {
+        let visible = disks.filter { showInternal || !$0.isInternal }
+        if previousID.isEmpty {
+            let pick = visible.first(where: { $0.category == .usb && !$0.isBootDisk })?.id
+                ?? visible.first(where: { !$0.isBootDisk })?.id
+                ?? ""
+            let identity = visible.first(where: { $0.id == pick })?.identityKey ?? ""
+            return RescanSelection(selectedID: pick, selectedIdentity: identity, clearedBecauseChanged: false)
+        }
+        if let current = visible.first(where: { $0.id == previousID }),
+           !previousIdentity.isEmpty,
+           current.identityKey == previousIdentity {
+            return RescanSelection(selectedID: previousID, selectedIdentity: previousIdentity, clearedBecauseChanged: false)
+        }
+        return RescanSelection(selectedID: "", selectedIdentity: "", clearedBecauseChanged: true)
+    }
+
     private static func volumeNames(from root: [String: Any]) -> [String: [String]] {
         var volumesByDisk: [String: [String]] = [:]
         if let all = root["AllDisksAndPartitions"] as? [[String: Any]] {

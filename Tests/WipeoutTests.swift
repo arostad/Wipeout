@@ -186,4 +186,39 @@ final class WipeoutTests: XCTestCase {
         XCTAssertNotEqual(original.sizeBytes, swapped.sizeBytes)
         XCTAssertNotEqual(original.mediaName, swapped.mediaName)
     }
+
+    func testManualRescanClearsSelectionWhenTheSameBSDNameIsADifferentDrive() throws {
+        let original = try XCTUnwrap(DiskScanner.disk(
+            from: try fixture("usb-disk4-info.plist"),
+            ident: "disk4",
+            volumes: [],
+            bootWholes: []
+        ))
+        let swapped = try XCTUnwrap(DiskScanner.disk(
+            from: try fixture("usb-disk4-swapped-info.plist"),
+            ident: "disk4",
+            volumes: [],
+            bootWholes: []
+        ))
+
+        let kept = DiskScanner.selectionAfterManualRescan(
+            previousID: original.id,
+            previousIdentity: original.identityKey,
+            disks: [original],
+            showInternal: false
+        )
+        XCTAssertEqual(kept.selectedID, "disk4")
+        XCTAssertEqual(kept.selectedIdentity, original.identityKey)
+        XCTAssertFalse(kept.clearedBecauseChanged)
+
+        let cleared = DiskScanner.selectionAfterManualRescan(
+            previousID: original.id,
+            previousIdentity: original.identityKey,
+            disks: [swapped],
+            showInternal: false
+        )
+        XCTAssertEqual(cleared.selectedID, "")
+        XCTAssertEqual(cleared.selectedIdentity, "")
+        XCTAssertTrue(cleared.clearedBecauseChanged)
+    }
 }
