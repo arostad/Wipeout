@@ -307,6 +307,8 @@ final class FormatRunner: ObservableObject {
         let dryRun: Bool
         let key: String
         let scriptURL: URL
+        let envURL: URL
+        let environment: [String: String]
         var elevated: Bool
         var attemptStartOffset: UInt64
     }
@@ -378,18 +380,23 @@ final class FormatRunner: ObservableObject {
         let tmp = FileManager.default.temporaryDirectory
         let token = UUID().uuidString
         let scriptURL = tmp.appendingPathComponent("wipeout-\(token).sh")
+        let envURL = tmp.appendingPathComponent("wipeout-\(token).env")
         let logFileURL = tmp.appendingPathComponent("wipeout-\(token).log")
 
-        let body = FormatRunner.scriptBody(disk: disk,
-                                           fs: fs,
-                                           volumeName: label,
-                                           dryRun: dryRun,
-                                           deepWipe: deepWipe,
-                                           scheme: scheme,
-                                           logPath: logFileURL.path,
-                                           filesystemType: fs.diskutilType(ntfsPersonality: ntfsFormatter?.personality))
+        let environment = FormatRunner.scriptEnvironment(
+            disk: disk,
+            fs: fs,
+            volumeName: label,
+            dryRun: dryRun,
+            deepWipe: deepWipe,
+            scheme: scheme,
+            logPath: logFileURL.path,
+            filesystemType: fs.diskutilType(ntfsPersonality: ntfsFormatter?.personality)
+        )
+        let body = FormatRunner.scriptBody()
         do {
             try body.write(to: scriptURL, atomically: true, encoding: .utf8)
+            try FormatRunner.envFileBody(environment).write(to: envURL, atomically: true, encoding: .utf8)
             FileManager.default.createFile(atPath: logFileURL.path, contents: nil)
         } catch {
             emit(.error, "Could not stage the format script: \(error.localizedDescription)")
@@ -407,7 +414,8 @@ final class FormatRunner: ObservableObject {
         partial = ""
         logURL = logFileURL
         job = Job(disk: disk, fs: fs, label: label, scheme: scheme, dryRun: dryRun,
-                  key: settingsKey, scriptURL: scriptURL, elevated: false, attemptStartOffset: 0)
+                  key: settingsKey, scriptURL: scriptURL, envURL: envURL, environment: environment,
+                  elevated: false, attemptStartOffset: 0)
         startTail()
         runAttempt()
     }
@@ -452,14 +460,19 @@ final class FormatRunner: ObservableObject {
         j.attemptStartOffset = readOffset
         job = j
         let scriptPath = j.scriptURL.path
+        let envPath = j.envURL.path
+        let environment = j.environment
         let elevated = j.elevated
         DispatchQueue.global(qos: .userInitiated).async {
             let r: (status: Int32, out: Data, err: String)
             if elevated {
-                let osa = "do shell script \"/bin/bash '\(scriptPath)'\" with administrator privileges"
+                // Administrator privileges starts a clean root environment, so the
+                // job values are loaded from a sidecar file with shell quoting.
+                let command = "set -a; . \(FormatRunner.shellSingleQuoted(envPath)); set +a; exec /bin/bash \(FormatRunner.shellSingleQuoted(scriptPath))"
+                let osa = "do shell script \(FormatRunner.appleScriptString(command)) with administrator privileges"
                 r = shell("/usr/bin/osascript", ["-e", osa])
             } else {
-                r = shell("/bin/bash", [scriptPath])
+                r = shell("/bin/bash", [scriptPath], environment: environment)
             }
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
                 self.attemptFinished(status: r.status, stderr: r.err)
@@ -527,7 +540,10 @@ final class FormatRunner: ObservableObject {
     }
 
     private func cleanupJob() {
-        if let j = job { try? FileManager.default.removeItem(at: j.scriptURL) }
+        if let j = job {
+            try? FileManager.default.removeItem(at: j.scriptURL)
+            try? FileManager.default.removeItem(at: j.envURL)
+        }
         job = nil
         isRunning = false
     }
@@ -694,27 +710,56 @@ final class FormatRunner: ObservableObject {
         return s
     }
 
-    static func scriptBody(disk: Disk, fs: FSChoice, volumeName: String, dryRun: Bool, deepWipe: Bool, scheme: String, logPath: String, filesystemType: String? = nil) -> String {
-        let dry = dryRun ? "1" : "0"
-        let fstype = shellDoubleQuoted(filesystemType ?? fs.diskutilType(ntfsPersonality: nil))
-        let ntfsNote = (fs == .exfat && scheme == "MBR")
-            ? "@@INFO Note: exFAT on MBR shows as Windows_NTFS in the table above. That is expected; both use partition type 0x07."
-            : ""
-        return """
+    /// Values the format script reads from the environment. Device- and
+    /// user-supplied strings never appear in the script source.
+    static func scriptEnvironment(disk: Disk, fs: FSChoice, volumeName: String, dryRun: Bool, deepWipe: Bool, scheme: String, logPath: String, filesystemType: String? = nil) -> [String: String] {
+        [
+            "WIPEOUT_LOG": logPath,
+            "WIPEOUT_DRY": dryRun ? "1" : "0",
+            "WIPEOUT_DEEP": deepWipe ? "1" : "0",
+            "WIPEOUT_UEFI": fs.isUefiShell ? "1" : "0",
+            "WIPEOUT_DISK": disk.devNode,
+            "WIPEOUT_NAME": disk.id,
+            "WIPEOUT_SCHEME": scheme,
+            "WIPEOUT_FSTYPE": filesystemType ?? fs.diskutilType(ntfsPersonality: nil),
+            "WIPEOUT_FRIENDLY": friendlyFS(fs),
+            "WIPEOUT_VOLNAME": volumeName,
+            "WIPEOUT_SIZE": String(disk.sizeBytes),
+            "WIPEOUT_MEDIA": disk.mediaName,
+            "WIPEOUT_SIZESTR": disk.sizeString,
+            "WIPEOUT_NTFS_NOTE": (fs == .exfat && scheme == "MBR") ? "1" : "0",
+        ]
+    }
+
+    /// Sidecar used when the script is re-run through the administrator prompt,
+    /// which does not inherit the app's environment.
+    static func envFileBody(_ environment: [String: String]) -> String {
+        environment.keys.sorted().map { key in
+            "export \(key)=\(shellSingleQuoted(environment[key] ?? ""))"
+        }.joined(separator: "\n") + "\n"
+    }
+
+    /// Static format script. All job values come from WIPEOUT_* environment variables.
+    static func scriptBody() -> String {
+        """
         #!/bin/bash
         set -u
-        exec >>"\(logPath)" 2>&1
+        : "${WIPEOUT_LOG:?}"
+        exec >>"$WIPEOUT_LOG" 2>&1
 
-        DRY=\(dry)
-        DEEP=\(deepWipe ? "1" : "0")
-        UEFI=\(fs.isUefiShell ? "1" : "0")
-        DISK="\(disk.devNode)"
-        NAME="\(disk.id)"
-        SCHEME="\(scheme)"
-        FSTYPE="\(fstype)"
-        FRIENDLY="\(friendlyFS(fs))"
-        VOLNAME="\(volumeName)"
-        SIZE=\(disk.sizeBytes)
+        DRY="${WIPEOUT_DRY:-0}"
+        DEEP="${WIPEOUT_DEEP:-0}"
+        UEFI="${WIPEOUT_UEFI:-0}"
+        DISK="${WIPEOUT_DISK:?}"
+        NAME="${WIPEOUT_NAME:?}"
+        SCHEME="${WIPEOUT_SCHEME:?}"
+        FSTYPE="${WIPEOUT_FSTYPE:?}"
+        FRIENDLY="${WIPEOUT_FRIENDLY:?}"
+        VOLNAME="${WIPEOUT_VOLNAME:?}"
+        SIZE="${WIPEOUT_SIZE:?}"
+        MEDIA="${WIPEOUT_MEDIA:-}"
+        SIZESTR="${WIPEOUT_SIZESTR:-}"
+        NTFS_NOTE="${WIPEOUT_NTFS_NOTE:-0}"
         MB=$(( SIZE / 1048576 ))
 
         step() { echo "@@STEP $*"; }
@@ -729,7 +774,7 @@ final class FormatRunner: ObservableObject {
         }
 
         echo "=== wipeout $(date '+%Y-%m-%d %H:%M:%S') ($(id -un)) ==="
-        info "Target: $NAME (\(disk.mediaName), \(disk.sizeString)) -> $FRIENDLY ($SCHEME), label $VOLNAME"
+        info "Target: $NAME ($MEDIA, $SIZESTR) -> $FRIENDLY ($SCHEME), label $VOLNAME"
         if [ "$UEFI" -eq 1 ]; then info "Mode: UEFI shell boot media"; fi
         if [ "$DEEP" -eq 1 ]; then info "Mode: deep wipe (full zero pass)"; fi
         if [ "$DRY" -eq 1 ]; then warn "Dry run: commands are shown but nothing will be written."; fi
@@ -737,7 +782,7 @@ final class FormatRunner: ObservableObject {
         echo "--- layout before ---"
         diskutil list "$DISK"
 
-        step "Unmounting $NAME…"
+        step "Unmounting ${NAME}…"
         run diskutil unmountDisk force "$DISK"
         if [ $? -ne 0 ] && [ "$DRY" -eq 0 ]; then
           err "Couldn't unmount $NAME. Quit any app using the drive and try again."
@@ -763,7 +808,7 @@ final class FormatRunner: ObservableObject {
           info "GPT adds a 200 MB EFI System partition; the shell goes on the data volume."
         fi
 
-        step "Erasing and formatting as $FRIENDLY ($SCHEME), label $VOLNAME…"
+        step "Erasing and formatting as $FRIENDLY ($SCHEME), label ${VOLNAME}…"
         run diskutil partitionDisk "$DISK" 1 "$SCHEME" "$FSTYPE" "$VOLNAME" R
         if [ $? -ne 0 ] && [ "$DRY" -eq 0 ]; then
           err "Formatting (partitionDisk) failed."
@@ -772,17 +817,23 @@ final class FormatRunner: ObservableObject {
 
         echo "--- layout after ---"
         diskutil list "$DISK"
-        \(ntfsNote)
+        if [ "$NTFS_NOTE" -eq 1 ]; then
+          info "Note: exFAT on MBR shows as Windows_NTFS in the table above. That is expected; both use partition type 0x07."
+        fi
         exit 0
         """
     }
 
-    /// Escape a value interpolated into a double-quoted bash assignment.
-    private static func shellDoubleQuoted(_ raw: String) -> String {
-        raw
+    /// Single-quote a value for bash. Safe for env files and command strings.
+    static func shellSingleQuoted(_ raw: String) -> String {
+        "'" + raw.replacingOccurrences(of: "'", with: "'\\''") + "'"
+    }
+
+    /// Quote a string for an AppleScript double-quoted literal.
+    static func appleScriptString(_ raw: String) -> String {
+        "\"" + raw
             .replacingOccurrences(of: "\\", with: "\\\\")
             .replacingOccurrences(of: "\"", with: "\\\"")
-            .replacingOccurrences(of: "$", with: "\\$")
-            .replacingOccurrences(of: "`", with: "\\`")
+            + "\""
     }
 }

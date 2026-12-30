@@ -3,10 +3,15 @@ import Foundation
 // MARK: - Shell helper
 
 @discardableResult
-func shell(_ path: String, _ args: [String]) -> (status: Int32, out: Data, err: String) {
+func shell(_ path: String, _ args: [String], environment: [String: String]? = nil) -> (status: Int32, out: Data, err: String) {
     let p = Process()
     p.executableURL = URL(fileURLWithPath: path)
     p.arguments = args
+    if let environment {
+        var merged = ProcessInfo.processInfo.environment
+        for (key, value) in environment { merged[key] = value }
+        p.environment = merged
+    }
     let outPipe = Pipe()
     let errPipe = Pipe()
     p.standardOutput = outPipe
