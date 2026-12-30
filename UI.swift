@@ -50,7 +50,7 @@ private struct AboutCommands: Commands {
 /// does not auto-resize when the banner or update popover appears; instead
 /// the default and minimum height include that room up front.
 private enum MainWindowMetrics {
-    static let minWidth: CGFloat = 760
+    static let minWidth: CGFloat = 820
     static let legacyMinHeight: CGFloat = 620
     /// Typical OutcomeBanner: 8 pt padding + 16 pt headline line + 2 pt
     /// inner stack spacing + 16 pt callout line + 8 pt padding.
@@ -71,13 +71,24 @@ private enum MainWindowMetrics {
             let isFormatter = window.title.contains("Drive Formatter")
                 || (window.title.isEmpty && window.styleMask.contains(.resizable))
             guard isFormatter else { continue }
-            let layoutHeight = window.contentLayoutRect.height
-            let deficit = minHeight - layoutHeight
-            guard deficit > 0.5 else { continue }
             var frame = window.frame
-            frame.size.height += deficit
-            frame.origin.y -= deficit
-            window.setFrame(frame, display: true)
+            var changed = false
+            let layoutHeight = window.contentLayoutRect.height
+            let heightDeficit = minHeight - layoutHeight
+            if heightDeficit > 0.5 {
+                frame.size.height += heightDeficit
+                frame.origin.y -= heightDeficit
+                changed = true
+            }
+            let layoutWidth = window.contentLayoutRect.width
+            let widthDeficit = minWidth - layoutWidth
+            if widthDeficit > 0.5 {
+                frame.size.width += widthDeficit
+                changed = true
+            }
+            if changed {
+                window.setFrame(frame, display: true)
+            }
         }
     }
 }
@@ -491,6 +502,7 @@ struct ContentView: View {
                         Text(selected?.menuLabel ?? (visibleDisks.isEmpty ? "No eligible devices found" : "Pick a drive"))
                             .lineLimit(1)
                             .truncationMode(.middle)
+                            .frame(maxWidth: .infinity, alignment: .leading)
                         Spacer(minLength: 8)
                         Image(systemName: "chevron.up.chevron.down")
                             .font(.caption)
