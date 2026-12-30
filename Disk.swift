@@ -220,7 +220,8 @@ enum DiskScanner {
             ?? 0
         if size <= 0 { return nil }
 
-        let proto = (d["BusProtocol"] as? String) ?? "Unknown"
+        let rawProto = ((d["BusProtocol"] as? String) ?? "").trimmingCharacters(in: .whitespaces)
+        let proto = rawProto.isEmpty ? "Unknown" : rawProto
         let isInternal = (d["Internal"] as? Bool) ?? false
         let removable = (d["RemovableMedia"] as? Bool)
             ?? (d["Removable"] as? Bool)
