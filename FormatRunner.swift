@@ -505,9 +505,9 @@ final class FormatRunner: ObservableObject {
         tailTimer = nil
 
         if status == 0 {
-            if let label = pendingStageLabel {
+            if pendingStageLabel != nil {
                 pendingStageLabel = nil
-                stageUefiShell(label: label)
+                stageUefiShell()
                 return
             }
             succeed()
@@ -629,31 +629,32 @@ final class FormatRunner: ObservableObject {
 
     // MARK: UEFI staging (runs in-process so macOS can prompt for removable volume access)
 
-    private func stageUefiShell(label: String) {
+    private func stageUefiShell() {
         guard let src = FormatRunner.shellBinaryURL() else {
             emit(.error, "Shell.efi went missing between format and staging.")
             fail(title: "Staging failed", detail: "Shell.efi went missing between format and staging.")
             return
         }
         emit(.step, "Copying the UEFI shell onto the drive…")
-        let volume = URL(fileURLWithPath: "/Volumes/" + label)
+        let diskID = job?.disk.id ?? ""
+        let scheme = job?.scheme ?? "MBR"
 
         DispatchQueue.global(qos: .userInitiated).async {
             let fm = FileManager.default
             var waited = 0.0
-            while !fm.fileExists(atPath: volume.path) && waited < 15.0 {
+            var mountPath = FormatRunner.formattedMountPoint(diskID: diskID, scheme: scheme)
+            while mountPath == nil && waited < 15.0 {
                 Thread.sleep(forTimeInterval: 0.5)
                 waited += 0.5
+                mountPath = FormatRunner.formattedMountPoint(diskID: diskID, scheme: scheme)
             }
 
             var out: [(LogLevel, String)] = []
             var ok = true
             var blocked = false
 
-            if !fm.fileExists(atPath: volume.path) {
-                out.append((.error, "\(volume.path) never mounted."))
-                ok = false
-            } else {
+            if let mountPath, fm.fileExists(atPath: mountPath) {
+                let volume = URL(fileURLWithPath: mountPath)
                 out.append((.detail, "volume  : \(volume.path)"))
                 let boot = volume.appendingPathComponent("EFI/BOOT")
                 let dest = boot.appendingPathComponent("BOOTX64.EFI")
@@ -677,6 +678,9 @@ final class FormatRunner: ObservableObject {
                         out.append((.error, "Staging failed: \(error.localizedDescription)"))
                     }
                 }
+            } else {
+                out.append((.error, "The formatted volume on \(diskID) never mounted."))
+                ok = false
             }
 
             DispatchQueue.main.async {
@@ -691,6 +695,23 @@ final class FormatRunner: ObservableObject {
                 }
             }
         }
+    }
+
+    /// Mount point of the formatted data partition. Uses diskutil's MountPoint
+    /// for the slice that belongs to this disk, never `/Volumes/<label>`, which
+    /// can already be taken by another volume.
+    static func formattedMountPoint(diskID: String, scheme: String) -> String? {
+        let slices = scheme == "GPT" ? ["\(diskID)s2", "\(diskID)s1"] : ["\(diskID)s1", "\(diskID)s2"]
+        for ident in slices {
+            let r = shell("/usr/sbin/diskutil", ["info", "-plist", ident])
+            guard r.status == 0, let d = plist(r.out) else { continue }
+            let content = ((d["Content"] as? String) ?? "").uppercased()
+            if content == "EFI" || content.contains("EFI") { continue }
+            if let mount = d["MountPoint"] as? String, !mount.isEmpty {
+                return mount
+            }
+        }
+        return nil
     }
 
     // MARK: Script generation
