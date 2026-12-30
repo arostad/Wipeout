@@ -250,4 +250,110 @@ final class WipeoutTests: XCTestCase {
         XCTAssertFalse(unstable.canWipe)
         XCTAssertEqual(unstable.stableIDLabel, "none")
     }
+
+    func testVerifyTargetAgreesWithMatchingFixture() throws {
+        let disk = try XCTUnwrap(DiskScanner.disk(
+            from: try fixture("usb-disk4-info.plist"),
+            ident: "disk4",
+            volumes: [],
+            bootWholes: []
+        ))
+        XCTAssertNil(DiskScanner.verifyTarget(
+            disk,
+            infoData: try fixture("usb-disk4-info.plist"),
+            bootWholes: []
+        ))
+    }
+
+    func testVerifyTargetRefusesSwapMissingAndNoStableID() throws {
+        let original = try XCTUnwrap(DiskScanner.disk(
+            from: try fixture("usb-disk4-info.plist"),
+            ident: "disk4",
+            volumes: [],
+            bootWholes: []
+        ))
+        let swapReason = DiskScanner.verifyTarget(
+            original,
+            infoData: try fixture("usb-disk4-swapped-info.plist"),
+            bootWholes: []
+        )
+        XCTAssertEqual(swapReason, "/dev/disk4 is not the same device that was selected.")
+
+        let missingReason = DiskScanner.verifyTarget(original, infoData: nil, bootWholes: [])
+        XCTAssertEqual(missingReason, "/dev/disk4 disappeared. Rescan and pick the drive again.")
+
+        let unstable = try XCTUnwrap(DiskScanner.disk(
+            from: try fixture("usb-disk4-no-stable-id.plist"),
+            ident: "disk4",
+            volumes: [],
+            bootWholes: []
+        ))
+        let unstableReason = DiskScanner.verifyTarget(
+            unstable,
+            infoData: try fixture("usb-disk4-no-stable-id.plist"),
+            bootWholes: []
+        )
+        XCTAssertEqual(
+            unstableReason,
+            "/dev/disk4 has no stable identifier (disk UUID, media UUID, or hardware serial)."
+        )
+    }
+
+    func testGeneratedScriptVerifyTargetExits21OnSwap() throws {
+        let original = try XCTUnwrap(DiskScanner.disk(
+            from: try fixture("usb-disk4-info.plist"),
+            ident: "disk4",
+            volumes: [],
+            bootWholes: []
+        ))
+        let swapped = try fixture("usb-disk4-swapped-info.plist")
+
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("wipeout-d3-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let stub = dir.appendingPathComponent("diskutil")
+        let swappedPath = dir.appendingPathComponent("swapped.plist")
+        try swapped.write(to: swappedPath)
+        let stubBody = """
+        #!/bin/bash
+        if [ "$1" = "info" ] && [ "$2" = "-plist" ]; then
+          if [ "$3" = "/dev/disk4" ] || [ "$3" = "disk4" ]; then
+            cat \(FormatRunner.shellSingleQuoted(swappedPath.path))
+            exit 0
+          fi
+          exit 1
+        fi
+        if [ "$1" = "list" ]; then
+          echo "stub list $2"
+          exit 0
+        fi
+        echo "unexpected diskutil $*" >&2
+        exit 1
+        """
+        try stubBody.write(to: stub, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: stub.path)
+
+        let scriptURL = dir.appendingPathComponent("wipeout.sh")
+        let logURL = dir.appendingPathComponent("wipeout.log")
+        try FormatRunner.scriptBody().write(to: scriptURL, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: scriptURL.path)
+
+        var env = FormatRunner.scriptEnvironment(
+            disk: original,
+            fs: .exfat,
+            volumeName: "USB",
+            dryRun: true,
+            deepWipe: false,
+            scheme: "MBR",
+            logPath: logURL.path
+        )
+        env["WIPEOUT_DISKUTIL"] = stub.path
+
+        let result = shell("/bin/bash", [scriptURL.path], environment: env)
+        let log = (try? String(contentsOf: logURL, encoding: .utf8)) ?? ""
+        XCTAssertEqual(result.status, 21, "status \(result.status) log:\n\(log)\nstderr:\n\(result.err)")
+        XCTAssertTrue(log.contains("is not the same device that was selected."), log)
+    }
 }

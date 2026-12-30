@@ -838,6 +838,8 @@ final class FormatRunner: ObservableObject {
           "$@"
         }
 
+        DISKUTIL="${WIPEOUT_DISKUTIL:-/usr/sbin/diskutil}"
+
         plist_raw() {
           printf '%s' "$1" | /usr/bin/plutil -extract "$2" raw -o - - 2>/dev/null || true
         }
@@ -851,7 +853,7 @@ final class FormatRunner: ObservableObject {
 
         verify_target() {
           local info uuid media_uuid size media internal removable root data store boot
-          if ! info=$(/usr/sbin/diskutil info -plist "$DISK" 2>/dev/null); then
+          if ! info=$("$DISKUTIL" info -plist "$DISK" 2>/dev/null); then
             err "Refused: ${NAME} disappeared before the wipe."
             exit 20
           fi
@@ -902,7 +904,7 @@ final class FormatRunner: ObservableObject {
           boot=0
           for mount in / /System/Volumes/Data; do
             local minfo parent ident stores i
-            minfo=$(/usr/sbin/diskutil info -plist "$mount" 2>/dev/null) || continue
+            minfo=$("$DISKUTIL" info -plist "$mount" 2>/dev/null) || continue
             parent=$(plist_raw "$minfo" ParentWholeDisk)
             ident=$(plist_raw "$minfo" DeviceIdentifier)
             if [ "$(whole_disk "$parent")" = "$NAME" ] || [ "$(whole_disk "$ident")" = "$NAME" ]; then
@@ -927,7 +929,7 @@ final class FormatRunner: ObservableObject {
         if [ "$DRY" -eq 1 ]; then warn "Dry run: commands are shown but nothing will be written."; fi
 
         echo "--- layout before ---"
-        diskutil list "$DISK"
+        "$DISKUTIL" list "$DISK"
 
         verify_target
         step "Unmounting ${NAME}…"
@@ -968,7 +970,7 @@ final class FormatRunner: ObservableObject {
         fi
 
         echo "--- layout after ---"
-        diskutil list "$DISK"
+        "$DISKUTIL" list "$DISK"
         if [ "$NTFS_NOTE" -eq 1 ]; then
           info "Note: exFAT on MBR shows as Windows_NTFS in the table above. That is expected; both use partition type 0x07."
         fi

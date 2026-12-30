@@ -383,7 +383,22 @@ enum DiskScanner {
     /// Returns nil when the scanned identity still matches and the disk is safe to target.
     static func verifyTarget(_ disk: Disk) -> String? {
         let r = shell("/usr/sbin/diskutil", ["info", "-plist", disk.devNode])
-        guard r.status == 0, let d = plist(r.out) else {
+        let infoData = r.status == 0 ? r.out : nil
+        var liveSerial = ""
+        if let infoData, let d = plist(infoData) {
+            liveSerial = serialFromInfo(d)
+        }
+        if liveSerial.isEmpty {
+            liveSerial = hardwareSerial(bsdName: disk.id)
+        }
+        return verifyTarget(disk, infoData: infoData, bootWholes: bootWholeDisks(), liveSerial: liveSerial)
+    }
+
+    /// Pure identity check over recorded `diskutil info -plist` data.
+    /// `infoData` is nil when the disk is gone. `liveSerial` is the serial read
+    /// from the plist or IORegistry at check time.
+    static func verifyTarget(_ disk: Disk, infoData: Data?, bootWholes: Set<String>, liveSerial: String = "") -> String? {
+        guard let infoData, let d = plist(infoData) else {
             return "\(disk.devNode) disappeared. Rescan and pick the drive again."
         }
         if (d["VirtualOrPhysical"] as? String) == "Virtual" {
@@ -399,13 +414,12 @@ enum DiskScanner {
         let diskUUID = (d["DiskUUID"] as? String) ?? ""
         let mediaUUID = (d["MediaUUID"] as? String) ?? ""
         var serial = serialFromInfo(d)
-        if serial.isEmpty { serial = hardwareSerial(bsdName: disk.id) }
+        if serial.isEmpty { serial = liveSerial.trimmingCharacters(in: .whitespacesAndNewlines) }
         let isInternal = (d["Internal"] as? Bool) ?? false
         let removable = (d["RemovableMedia"] as? Bool)
             ?? (d["Removable"] as? Bool)
             ?? (d["RemovableMediaOrExternalDevice"] as? Bool)
             ?? false
-        let bootWholes = bootWholeDisks()
 
         if !disk.hasStableIdentity || (diskUUID.isEmpty && mediaUUID.isEmpty && serial.isEmpty) {
             return "\(disk.devNode) has no stable identifier (disk UUID, media UUID, or hardware serial)."
