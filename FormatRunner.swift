@@ -364,6 +364,10 @@ final class FormatRunner: ObservableObject {
             emit(.error, "Refused: \(disk.devNode) backs the running system.")
             return
         }
+        if let reason = DiskScanner.verifyTarget(disk) {
+            emit(.error, "Refused: \(reason)")
+            return
+        }
 
         if fs.isUefiShell && FormatRunner.shellBinaryURL() == nil {
             emit(.error, "Refused: Shell.efi not found. Put it at \(FormatRunner.shellBinaryHint) and try again.")
@@ -728,6 +732,8 @@ final class FormatRunner: ObservableObject {
             "WIPEOUT_MEDIA": disk.mediaName,
             "WIPEOUT_SIZESTR": disk.sizeString,
             "WIPEOUT_NTFS_NOTE": (fs == .exfat && scheme == "MBR") ? "1" : "0",
+            "WIPEOUT_DISK_UUID": disk.diskUUID,
+            "WIPEOUT_MEDIA_UUID": disk.mediaUUID,
         ]
     }
 
@@ -760,6 +766,8 @@ final class FormatRunner: ObservableObject {
         MEDIA="${WIPEOUT_MEDIA:-}"
         SIZESTR="${WIPEOUT_SIZESTR:-}"
         NTFS_NOTE="${WIPEOUT_NTFS_NOTE:-0}"
+        EXPECT_DISK_UUID="${WIPEOUT_DISK_UUID:-}"
+        EXPECT_MEDIA_UUID="${WIPEOUT_MEDIA_UUID:-}"
         MB=$(( SIZE / 1048576 ))
 
         step() { echo "@@STEP $*"; }
@@ -773,6 +781,69 @@ final class FormatRunner: ObservableObject {
           "$@"
         }
 
+        plist_raw() {
+          printf '%s' "$1" | /usr/bin/plutil -extract "$2" raw -o - - 2>/dev/null || true
+        }
+
+        whole_disk() {
+          local ident="$1"
+          ident="${ident#/dev/}"
+          ident="${ident#r}"
+          printf '%s' "$ident" | /usr/bin/sed -E 's/s[0-9].*$//'
+        }
+
+        verify_target() {
+          local info uuid media_uuid size media internal root data store boot
+          if ! info=$(/usr/sbin/diskutil info -plist "$DISK" 2>/dev/null); then
+            err "Refused: ${NAME} disappeared before the wipe."
+            exit 20
+          fi
+          uuid=$(plist_raw "$info" DiskUUID)
+          media_uuid=$(plist_raw "$info" MediaUUID)
+          size=$(plist_raw "$info" Size)
+          if [ -z "$size" ]; then size=$(plist_raw "$info" TotalSize); fi
+          media=$(plist_raw "$info" MediaName)
+          if [ -z "$media" ]; then media=$(plist_raw "$info" IORegistryEntryName); fi
+          media="${media#"${media%%[![:space:]]*}"}"
+          media="${media%"${media##*[![:space:]]}"}"
+          internal=$(plist_raw "$info" Internal)
+          if [ "$uuid" != "$EXPECT_DISK_UUID" ] || [ "$media_uuid" != "$EXPECT_MEDIA_UUID" ]; then
+            err "Refused: ${NAME} is not the same device that was selected."
+            exit 21
+          fi
+          if [ "$size" != "$SIZE" ]; then
+            err "Refused: ${NAME} size changed since it was selected."
+            exit 21
+          fi
+          if [ "$media" != "$MEDIA" ]; then
+            err "Refused: ${NAME} media name changed since it was selected."
+            exit 21
+          fi
+          if [ "$internal" = "true" ]; then
+            err "Refused: ${NAME} is an internal disk."
+            exit 22
+          fi
+          boot=0
+          for mount in / /System/Volumes/Data; do
+            local minfo parent ident stores i
+            minfo=$(/usr/sbin/diskutil info -plist "$mount" 2>/dev/null) || continue
+            parent=$(plist_raw "$minfo" ParentWholeDisk)
+            ident=$(plist_raw "$minfo" DeviceIdentifier)
+            if [ "$(whole_disk "$parent")" = "$NAME" ] || [ "$(whole_disk "$ident")" = "$NAME" ]; then
+              boot=1
+            fi
+            i=0
+            while store=$(plist_raw "$minfo" "APFSPhysicalStores.${i}.APFSPhysicalStore"); [ -n "$store" ]; do
+              if [ "$(whole_disk "$store")" = "$NAME" ]; then boot=1; fi
+              i=$((i + 1))
+            done
+          done
+          if [ "$boot" -eq 1 ]; then
+            err "Refused: ${NAME} backs the running system."
+            exit 23
+          fi
+        }
+
         echo "=== wipeout $(date '+%Y-%m-%d %H:%M:%S') ($(id -un)) ==="
         info "Target: $NAME ($MEDIA, $SIZESTR) -> $FRIENDLY ($SCHEME), label $VOLNAME"
         if [ "$UEFI" -eq 1 ]; then info "Mode: UEFI shell boot media"; fi
@@ -782,6 +853,7 @@ final class FormatRunner: ObservableObject {
         echo "--- layout before ---"
         diskutil list "$DISK"
 
+        verify_target
         step "Unmounting ${NAME}…"
         run diskutil unmountDisk force "$DISK"
         if [ $? -ne 0 ] && [ "$DRY" -eq 0 ]; then
@@ -790,6 +862,7 @@ final class FormatRunner: ObservableObject {
         fi
 
         step "Clearing the old partition map…"
+        verify_target
         run diskutil eraseDisk free NONE "$SCHEME" "$DISK"
         if [ $? -ne 0 ]; then
           warn "Couldn't clear the old partition map; continuing to format anyway."
@@ -797,6 +870,7 @@ final class FormatRunner: ObservableObject {
 
         if [ "$DEEP" -eq 1 ]; then
           step "Writing zeros to all ${MB} MiB (this takes a while)…"
+          verify_target
           run diskutil zeroDisk force "$DISK"
           if [ $? -ne 0 ] && [ "$DRY" -eq 0 ]; then
             err "Deep wipe (zeroDisk) failed."
@@ -809,6 +883,7 @@ final class FormatRunner: ObservableObject {
         fi
 
         step "Erasing and formatting as $FRIENDLY ($SCHEME), label ${VOLNAME}…"
+        verify_target
         run diskutil partitionDisk "$DISK" 1 "$SCHEME" "$FSTYPE" "$VOLNAME" R
         if [ $? -ne 0 ] && [ "$DRY" -eq 0 ]; then
           err "Formatting (partitionDisk) failed."

@@ -5,6 +5,7 @@ cd "$(dirname "$0")/.."
 out="${TMPDIR:-/tmp}/wipeout-h3-check"
 swiftc -parse-as-library \
   -target arm64-apple-macos13.0 \
+  -framework DiskArbitration \
   -o "$out" \
   Disk.swift FormatRunner.swift Tests/HostileMediaNameCheck.swift
 "$out"

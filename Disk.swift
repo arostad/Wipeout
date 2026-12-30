@@ -1,3 +1,4 @@
+import DiskArbitration
 import Foundation
 
 // MARK: - Shell helper
@@ -27,7 +28,7 @@ func shell(_ path: String, _ args: [String], environment: [String: String]? = ni
     return (p.terminationStatus, outData, String(data: errData, encoding: .utf8) ?? "")
 }
 
-private func plist(_ data: Data) -> [String: Any]? {
+func plist(_ data: Data) -> [String: Any]? {
     guard let obj = try? PropertyListSerialization.propertyList(from: data, format: nil) else { return nil }
     return obj as? [String: Any]
 }
@@ -63,6 +64,15 @@ struct Disk: Identifiable, Hashable {
     let isBootDisk: Bool
     let volumeNames: [String]
     let category: DiskCategory
+    /// Disk UUID from `diskutil info -plist`, recorded at scan time. Empty when the device reports none.
+    let diskUUID: String
+    /// Media UUID from `diskutil info -plist`, recorded at scan time. Empty when the device reports none.
+    let mediaUUID: String
+
+    /// Stable identity captured at scan time: UUIDs, size, and media name.
+    var identityKey: String {
+        "\(diskUUID)|\(mediaUUID)|\(sizeBytes)|\(mediaName)"
+    }
 
     var devNode: String { "/dev/\(id)" }
     var rawDevNode: String { "/dev/r\(id)" }
@@ -152,6 +162,8 @@ enum DiskScanner {
         let media = (d["MediaName"] as? String)
             ?? (d["IORegistryEntryName"] as? String)
             ?? "Unknown device"
+        let diskUUID = (d["DiskUUID"] as? String) ?? ""
+        let mediaUUID = (d["MediaUUID"] as? String) ?? ""
 
         let category: DiskCategory
         let protoLower = proto.lowercased()
@@ -174,11 +186,53 @@ enum DiskScanner {
                     isSolidState: ssd,
                     isBootDisk: bootWholes.contains(ident),
                     volumeNames: volumes,
-                    category: category)
+                    category: category,
+                    diskUUID: diskUUID,
+                    mediaUUID: mediaUUID)
+    }
+
+    /// Re-read the live disk and abort if it is gone, swapped, internal, or a system disk.
+    /// Returns nil when the scanned identity still matches and the disk is safe to target.
+    static func verifyTarget(_ disk: Disk) -> String? {
+        let r = shell("/usr/sbin/diskutil", ["info", "-plist", disk.devNode])
+        guard r.status == 0, let d = plist(r.out) else {
+            return "\(disk.devNode) disappeared. Rescan and pick the drive again."
+        }
+        if (d["VirtualOrPhysical"] as? String) == "Virtual" {
+            return "\(disk.devNode) is no longer a physical disk."
+        }
+
+        let size = (d["Size"] as? NSNumber)?.int64Value
+            ?? (d["TotalSize"] as? NSNumber)?.int64Value
+            ?? 0
+        let media = ((d["MediaName"] as? String)
+            ?? (d["IORegistryEntryName"] as? String)
+            ?? "Unknown device").trimmingCharacters(in: .whitespaces)
+        let diskUUID = (d["DiskUUID"] as? String) ?? ""
+        let mediaUUID = (d["MediaUUID"] as? String) ?? ""
+        let isInternal = (d["Internal"] as? Bool) ?? false
+        let bootWholes = bootWholeDisks()
+
+        if diskUUID != disk.diskUUID || mediaUUID != disk.mediaUUID {
+            return "\(disk.devNode) is not the same device that was selected."
+        }
+        if size != disk.sizeBytes {
+            return "\(disk.devNode) size changed since it was selected."
+        }
+        if media != disk.mediaName {
+            return "\(disk.devNode) media name changed since it was selected."
+        }
+        if bootWholes.contains(disk.id) {
+            return "\(disk.devNode) backs the running system."
+        }
+        if isInternal {
+            return "\(disk.devNode) is an internal disk."
+        }
+        return nil
     }
 
     /// Every whole disk that backs "/" — these are hard-blocked in the UI.
-    private static func bootWholeDisks() -> Set<String> {
+    static func bootWholeDisks() -> Set<String> {
         var out = Set<String>()
         for mount in ["/", "/System/Volumes/Data"] {
             let r = shell("/usr/sbin/diskutil", ["info", "-plist", mount])
@@ -210,5 +264,47 @@ enum DiskScanner {
 
     private static func numericSuffix(_ ident: String) -> Int {
         Int(ident.drop(while: { !$0.isNumber })) ?? 0
+    }
+}
+
+// MARK: - DiskArbitration attach / detach
+
+/// Refreshes the disk list when a disk appears or disappears.
+final class DiskAppearanceMonitor: ObservableObject {
+    @Published private(set) var generation: Int = 0
+
+    private var session: DASession?
+    private var pending: DispatchWorkItem?
+
+    func start() {
+        guard session == nil else { return }
+        guard let session = DASessionCreate(kCFAllocatorDefault) else { return }
+        self.session = session
+        DASessionSetDispatchQueue(session, DispatchQueue.main)
+        let context = Unmanaged.passUnretained(self).toOpaque()
+        DARegisterDiskAppearedCallback(session, nil, { _, context in
+            guard let context else { return }
+            Unmanaged<DiskAppearanceMonitor>.fromOpaque(context).takeUnretainedValue().schedule()
+        }, context)
+        DARegisterDiskDisappearedCallback(session, nil, { _, context in
+            guard let context else { return }
+            Unmanaged<DiskAppearanceMonitor>.fromOpaque(context).takeUnretainedValue().schedule()
+        }, context)
+    }
+
+    deinit {
+        pending?.cancel()
+        if let session {
+            DASessionSetDispatchQueue(session, nil)
+        }
+    }
+
+    private func schedule() {
+        pending?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            self?.generation += 1
+        }
+        pending = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35, execute: work)
     }
 }

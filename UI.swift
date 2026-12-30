@@ -402,9 +402,11 @@ struct ContentView: View {
     @Environment(\.openWindow) private var openWindow
     @EnvironmentObject private var updateInstall: UpdateInstallController
     @StateObject private var runner = FormatRunner()
+    @StateObject private var diskMonitor = DiskAppearanceMonitor()
 
     @State private var disks: [Disk] = []
     @State private var selectedID: String = ""
+    @State private var selectedIdentity: String = ""
     @State private var fs: FSChoice = .exfat
     @State private var volumeName: String = "USB"
     @State private var showInternal: Bool = false
@@ -705,10 +707,17 @@ struct ContentView: View {
         .contentShape(Rectangle())
         .onTapGesture { labelFocused = false }
         .onChange(of: settingsKey) { _ in runner.clearReady() }
+        .onChange(of: selectedID) { newValue in
+            selectedIdentity = disks.first(where: { $0.id == newValue })?.identityKey ?? ""
+        }
+        .onChange(of: diskMonitor.generation) { _ in
+            rescanAfterHardwareChange()
+        }
         .onChange(of: runner.lastExitOK) { ok in
             if ok == false { showDetails = true }
         }
         .onAppear {
+            diskMonitor.start()
             rescan()
             checkForUpdatesOnce()
             MainWindowMetrics.raiseSavedFrameIfNeeded()
@@ -848,6 +857,26 @@ struct ContentView: View {
                 ?? visible.first(where: { !$0.isBootDisk })?.id
                 ?? ""
         }
+        selectedIdentity = visible.first(where: { $0.id == selectedID })?.identityKey ?? ""
+    }
+
+    /// DiskArbitration refresh: keep the current pick only when the same device is still present.
+    private func rescanAfterHardwareChange() {
+        runner.refreshNTFSSupport()
+        let found = DiskScanner.scan()
+        disks = found
+        let visible = found.filter { showInternal || !$0.isInternal }
+        if selectedID.isEmpty {
+            selectedIdentity = ""
+            return
+        }
+        if let current = visible.first(where: { $0.id == selectedID }),
+           current.identityKey == selectedIdentity {
+            return
+        }
+        selectedID = ""
+        selectedIdentity = ""
+        runner.appendLocal("The selected drive changed or was removed. Pick a drive again.")
     }
 
     private func launch() {

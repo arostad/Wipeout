@@ -49,6 +49,7 @@ compile() {
   echo "compiling ${arch}..."
   swiftc -O -parse-as-library \
     -target "${arch}-apple-macos${MIN_MACOS}" \
+    -framework DiskArbitration \
     -o "$out" "${SOURCES[@]}"
 }
 
