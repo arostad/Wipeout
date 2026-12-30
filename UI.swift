@@ -454,6 +454,19 @@ struct ContentView: View {
         return !runner.isRunning && d.canWipe
     }
 
+    private var consoleIdleText: String {
+        guard let d = selected else {
+            return "Idle. Pick a drive and a format, then click Erase & Format."
+        }
+        if d.isBootDisk {
+            return "\(d.devNode) backs the running system. Formatting is blocked."
+        }
+        if d.isInternalFixed {
+            return "\(d.devNode) is an internal fixed disk. Formatting is blocked."
+        }
+        return "Idle. \(d.devNode) is selected. Choose a format, then click Erase & Format."
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
 
@@ -673,7 +686,7 @@ struct ContentView: View {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 3) {
                         if runner.lines.isEmpty {
-                            Text("Idle. Pick a drive and a format, then click Erase & Format.")
+                            Text(consoleIdleText)
                                 .foregroundColor(.secondary)
                         }
                         ForEach(runner.lines.filter { showDetails || $0.level != .detail }) { line in
