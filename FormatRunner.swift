@@ -881,13 +881,28 @@ final class FormatRunner: ObservableObject {
             err "Refused: ${NAME} has no stable identifier (disk UUID, media UUID, or hardware serial)."
             exit 24
           fi
-          if [ "$uuid" != "$EXPECT_DISK_UUID" ] || [ "$media_uuid" != "$EXPECT_MEDIA_UUID" ]; then
-            err "Refused: ${NAME} is not the same device that was selected."
-            exit 21
+          if [ -n "$EXPECT_DISK_UUID" ] || [ -n "$uuid" ]; then
+            if [ -z "$EXPECT_DISK_UUID" ] || [ -z "$uuid" ] || [ "$uuid" != "$EXPECT_DISK_UUID" ]; then
+              err "Refused: ${NAME} is not the same device that was selected."
+              exit 21
+            fi
           fi
-          if [ "$serial" != "$EXPECT_SERIAL" ]; then
-            err "Refused: ${NAME} is not the same device that was selected."
-            exit 21
+          if [ -n "$EXPECT_MEDIA_UUID" ] || [ -n "$media_uuid" ]; then
+            if [ -z "$EXPECT_MEDIA_UUID" ] || [ -z "$media_uuid" ] || [ "$media_uuid" != "$EXPECT_MEDIA_UUID" ]; then
+              err "Refused: ${NAME} is not the same device that was selected."
+              exit 21
+            fi
+          fi
+          if [ -z "$EXPECT_DISK_UUID" ] && [ -z "$EXPECT_MEDIA_UUID" ]; then
+            if [ -z "$EXPECT_SERIAL" ] || [ -z "$serial" ] || [ "$serial" != "$EXPECT_SERIAL" ]; then
+              err "Refused: ${NAME} is not the same device that was selected."
+              exit 21
+            fi
+          elif [ -n "$EXPECT_SERIAL" ] || [ -n "$serial" ]; then
+            if [ -z "$EXPECT_SERIAL" ] || [ -z "$serial" ] || [ "$serial" != "$EXPECT_SERIAL" ]; then
+              err "Refused: ${NAME} is not the same device that was selected."
+              exit 21
+            fi
           fi
           if [ "$size" != "$SIZE" ]; then
             err "Refused: ${NAME} size changed since it was selected."

@@ -394,6 +394,30 @@ enum DiskScanner {
         return verifyTarget(disk, infoData: infoData, bootWholes: bootWholeDisks(), liveSerial: liveSerial)
     }
 
+    /// Empty or missing identifiers never count as a match. When both sides
+    /// lack UUIDs, the hardware serial must be present and equal.
+    static func stableIdentityMatches(_ disk: Disk, diskUUID: String, mediaUUID: String, serial: String) -> Bool {
+        if !disk.diskUUID.isEmpty || !diskUUID.isEmpty {
+            if disk.diskUUID.isEmpty || diskUUID.isEmpty || disk.diskUUID != diskUUID {
+                return false
+            }
+        }
+        if !disk.mediaUUID.isEmpty || !mediaUUID.isEmpty {
+            if disk.mediaUUID.isEmpty || mediaUUID.isEmpty || disk.mediaUUID != mediaUUID {
+                return false
+            }
+        }
+        let scannedHasUUID = !disk.diskUUID.isEmpty || !disk.mediaUUID.isEmpty
+        let liveHasUUID = !diskUUID.isEmpty || !mediaUUID.isEmpty
+        if !scannedHasUUID || !liveHasUUID {
+            return !disk.serial.isEmpty && !serial.isEmpty && disk.serial == serial
+        }
+        if !disk.serial.isEmpty || !serial.isEmpty {
+            return !disk.serial.isEmpty && !serial.isEmpty && disk.serial == serial
+        }
+        return true
+    }
+
     /// Pure identity check over recorded `diskutil info -plist` data.
     /// `infoData` is nil when the disk is gone. `liveSerial` is the serial read
     /// from the plist or IORegistry at check time.
@@ -424,10 +448,7 @@ enum DiskScanner {
         if !disk.hasStableIdentity || (diskUUID.isEmpty && mediaUUID.isEmpty && serial.isEmpty) {
             return "\(disk.devNode) has no stable identifier (disk UUID, media UUID, or hardware serial)."
         }
-        if diskUUID != disk.diskUUID || mediaUUID != disk.mediaUUID {
-            return "\(disk.devNode) is not the same device that was selected."
-        }
-        if serial != disk.serial {
+        if !stableIdentityMatches(disk, diskUUID: diskUUID, mediaUUID: mediaUUID, serial: serial) {
             return "\(disk.devNode) is not the same device that was selected."
         }
         if size != disk.sizeBytes {

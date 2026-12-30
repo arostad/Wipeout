@@ -354,4 +354,56 @@ final class WipeoutTests: XCTestCase {
         XCTAssertEqual(result.status, 21, "status \(result.status) log:\n\(log)\nstderr:\n\(result.err)")
         XCTAssertTrue(log.contains("is not the same device that was selected."), log)
     }
+
+    func testEmptyIdentifiersNeverCountAsAMatch() throws {
+        let unstable = try XCTUnwrap(DiskScanner.disk(
+            from: try fixture("usb-disk4-no-stable-id.plist"),
+            ident: "disk4",
+            volumes: [],
+            bootWholes: []
+        ))
+        XCTAssertFalse(DiskScanner.stableIdentityMatches(
+            unstable,
+            diskUUID: "",
+            mediaUUID: "",
+            serial: ""
+        ))
+
+        let serialOnly = try XCTUnwrap(DiskScanner.disk(
+            from: try fixture("usb-disk4-serial-only.plist"),
+            ident: "disk4",
+            volumes: [],
+            bootWholes: []
+        ))
+        XCTAssertTrue(DiskScanner.stableIdentityMatches(
+            serialOnly,
+            diskUUID: "",
+            mediaUUID: "",
+            serial: "USBSTICKSERIAL01"
+        ))
+        XCTAssertFalse(DiskScanner.stableIdentityMatches(
+            serialOnly,
+            diskUUID: "",
+            mediaUUID: "",
+            serial: ""
+        ))
+
+        let vmDisk = try XCTUnwrap(DiskScanner.disk(
+            from: try fixture("vm-disk0-info.plist"),
+            ident: "disk0",
+            volumes: [],
+            bootWholes: ["disk0"]
+        ))
+        XCTAssertTrue(vmDisk.diskUUID.isEmpty)
+        XCTAssertTrue(vmDisk.mediaUUID.isEmpty)
+        let reason = DiskScanner.verifyTarget(
+            vmDisk,
+            infoData: try fixture("vm-disk0-info.plist"),
+            bootWholes: ["disk0"]
+        )
+        XCTAssertEqual(
+            reason,
+            "/dev/disk0 has no stable identifier (disk UUID, media UUID, or hardware serial)."
+        )
+    }
 }
