@@ -30,6 +30,14 @@ wipeout is not signed or notarized by Apple. To open it the first time, Control-
 
 > wipeout destroys the selected disk. The Mac's boot disk is blocked.
 
-The in-app update check sends no personal data. Only the country and region the request came from is counted.
+## Privacy
+
+Each counted update check adds to a daily count by country and region only. The app asks to be counted at most once per day. Its later checks that day still look for updates but are not counted.
+
+The IP address and User-Agent are never stored. To limit repeat counting, the server turns the request’s IP address into a one-way scrambled code with a key that changes every day. It keeps that code for up to one day, then deletes it. One internet address can add at most 20 counted checks per day.
+
+No identifiers, cookies, or telemetry are used. The automatic check can be turned off in the About window. If the update server can’t be reached, the app asks GitHub for `version.txt` instead. Cloudflare or GitHub sees the IP address during the connection, as with any web request. Update files download from GitHub only after the user chooses to update.
+
+The update server is `wipeout-update-pings.dataspike.workers.dev`.
 
 The About wordmark uses [Plus Jakarta Sans](https://github.com/tokotype/PlusJakartaSans) SemiBold (SIL OFL 1.1) by Tokotype.

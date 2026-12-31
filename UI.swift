@@ -333,7 +333,7 @@ private struct AboutView: View {
 
                 OrangeCheckbox(title: "Check for updates at launch (recommended)", isOn: $checkAtLaunch)
 
-                Text("Each update check sends one anonymous request to the wipeout update server. It counts only the country and region the request came from, for a rough guesstimate of the app's popularity (or lack thereof) for my own curiosity. Your IP address is never stored, and no identifiers, cookies, or telemetry are used.")
+                Text("Each update check sends one anonymous request to the Wipeout update server. It counts only the country and region the request came from, for a rough guesstimate of the app’s popularity (or lack thereof) for my own curiosity. Your IP address is never stored; to avoid counting repeat checks, the server keeps a one-way scrambled code for up to one day, then deletes it. No identifiers, cookies, or telemetry are used.")
                     .font(.caption)
                     .foregroundColor(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
