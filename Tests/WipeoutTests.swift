@@ -998,7 +998,52 @@ final class WipeoutTests: XCTestCase {
         XCTAssertFalse(finished.log.contains("was canceled"), finished.log)
     }
 
-    private func runDeepWipeScript(zeroOutput: String, zeroStatus: Int32) throws -> (status: Int32, log: String, partitioned: Bool) {
+    func testDeepWipeScriptRejectsEmptyOutputAndNonzeroExit() throws {
+        let empty = try runDeepWipeScript(zeroOutput: "", zeroStatus: 0)
+        XCTAssertEqual(empty.status, 11, empty.log)
+        XCTAssertFalse(empty.partitioned, empty.log)
+        XCTAssertTrue(empty.log.contains("did not finish"), empty.log)
+
+        let failed = try runDeepWipeScript(
+            zeroOutput: "Proceed? (y/N) Started erase on disk4 (UNTITLED)\nFinished erase on disk4 (UNTITLED)\n",
+            zeroStatus: 1
+        )
+        XCTAssertEqual(failed.status, 11, failed.log)
+        XCTAssertFalse(failed.partitioned, failed.log)
+        XCTAssertTrue(failed.log.contains("zeroDisk) failed") || failed.log.contains("Deep wipe"), failed.log)
+    }
+
+    func testDeepWipeScriptRefusesASwapAfterZeroing() throws {
+        let result = try runDeepWipeScript(
+            zeroOutput: "Proceed? (y/N) Started erase on disk4 (UNTITLED)\nFinished erase on disk4 (UNTITLED)\n",
+            zeroStatus: 0,
+            swapAfterZero: true
+        )
+        XCTAssertEqual(result.status, 21, result.log)
+        XCTAssertFalse(result.partitioned, result.log)
+        XCTAssertTrue(result.log.contains("not the same device"), result.log)
+    }
+
+    func testDeepWipeScriptSendsYesOnlyToZeroDisk() throws {
+        let result = try runDeepWipeScript(
+            zeroOutput: "Proceed? (y/N) Started erase on disk4 (UNTITLED)\nFinished erase on disk4 (UNTITLED)\n",
+            zeroStatus: 0,
+            recordStdin: true
+        )
+        XCTAssertEqual(result.status, 0, result.log)
+        XCTAssertTrue(result.partitioned, result.log)
+        XCTAssertTrue(result.stdinLog.contains("zeroDisk:y"), result.stdinLog)
+        XCTAssertFalse(result.stdinLog.contains("unmountDisk:y"), result.stdinLog)
+        XCTAssertFalse(result.stdinLog.contains("eraseDisk:y"), result.stdinLog)
+        XCTAssertFalse(result.stdinLog.contains("partitionDisk:y"), result.stdinLog)
+    }
+
+    private func runDeepWipeScript(
+        zeroOutput: String,
+        zeroStatus: Int32,
+        swapAfterZero: Bool = false,
+        recordStdin: Bool = false
+    ) throws -> (status: Int32, log: String, partitioned: Bool, stdinLog: String) {
         let disk = try XCTUnwrap(DiskScanner.disk(
             from: try fixture("usb-disk4-info.plist"),
             ident: "disk4",
@@ -1014,13 +1059,32 @@ final class WipeoutTests: XCTestCase {
         try fixture("usb-disk4-info.plist").write(to: infoPath)
         let marker = dir.appendingPathComponent("partitioned")
         let zeroPath = dir.appendingPathComponent("zero.txt")
+        let swappedPath = dir.appendingPathComponent("swapped.plist")
+        let zeroedFlag = dir.appendingPathComponent("zeroed")
+        let stdinPath = dir.appendingPathComponent("stdin.txt")
         try zeroOutput.write(to: zeroPath, atomically: true, encoding: .utf8)
+        try fixture("usb-disk4-swapped-info.plist").write(to: swappedPath)
         let stub = dir.appendingPathComponent("diskutil")
         let stubBody = """
         #!/bin/bash
+        record_stdin() {
+          if [ "\(recordStdin ? "1" : "0")" = "1" ]; then
+            payload=""
+            if [ "$1" = "zeroDisk" ]; then
+              payload=$(cat)
+            elif IFS= read -r -t 0 extra; then
+              payload="$extra"
+            fi
+            printf '%s:%s\n' "$1" "$payload" >> \(FormatRunner.shellSingleQuoted(stdinPath.path))
+          fi
+        }
         if [ "$1" = "info" ] && [ "$2" = "-plist" ]; then
           if [ "$3" = "/dev/disk4" ] || [ "$3" = "disk4" ]; then
-            cat \(FormatRunner.shellSingleQuoted(infoPath.path))
+            if [ "\(swapAfterZero ? "1" : "0")" = "1" ] && [ -f \(FormatRunner.shellSingleQuoted(zeroedFlag.path)) ]; then
+              cat \(FormatRunner.shellSingleQuoted(swappedPath.path))
+            else
+              cat \(FormatRunner.shellSingleQuoted(infoPath.path))
+            fi
             exit 0
           fi
           exit 1
@@ -1030,13 +1094,17 @@ final class WipeoutTests: XCTestCase {
           exit 0
         fi
         if [ "$1" = "unmountDisk" ] || [ "$1" = "eraseDisk" ]; then
+          record_stdin "$1"
           exit 0
         fi
         if [ "$1" = "zeroDisk" ]; then
+          record_stdin "$1"
           cat \(FormatRunner.shellSingleQuoted(zeroPath.path))
+          touch \(FormatRunner.shellSingleQuoted(zeroedFlag.path))
           exit \(zeroStatus)
         fi
         if [ "$1" = "partitionDisk" ]; then
+          record_stdin "$1"
           echo partitioned > \(FormatRunner.shellSingleQuoted(marker.path))
           exit 0
         fi
@@ -1063,7 +1131,8 @@ final class WipeoutTests: XCTestCase {
         env["PATH"] = dir.path + ":/usr/bin:/bin:/usr/sbin"
         let result = shell("/bin/bash", [scriptURL.path], environment: env)
         let log = (try? String(contentsOf: logURL, encoding: .utf8)) ?? ""
-        return (result.status, log, FileManager.default.fileExists(atPath: marker.path))
+        let stdinLog = (try? String(contentsOf: stdinPath, encoding: .utf8)) ?? ""
+        return (result.status, log, FileManager.default.fileExists(atPath: marker.path), stdinLog)
     }
 
     func testEjectTreatsDiskVanishingMidEjectAsEjected() throws {
