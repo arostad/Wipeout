@@ -79,15 +79,16 @@ struct Disk: Identifiable, Hashable {
     }
 
     /// A disk UUID, media UUID, or hardware serial. Size and media name alone are not enough.
+    /// An empty or all-zero serial is not an ID.
     var hasStableIdentity: Bool {
-        !diskUUID.isEmpty || !mediaUUID.isEmpty || !serial.isEmpty
+        !diskUUID.isEmpty || !mediaUUID.isEmpty || DiskScanner.isUsableSerial(serial)
     }
 
     /// Human-readable stable identifier for the confirmation alert.
     var stableIDLabel: String {
         if !diskUUID.isEmpty { return "Disk UUID \(diskUUID)" }
         if !mediaUUID.isEmpty { return "Media UUID \(mediaUUID)" }
-        if !serial.isEmpty { return "Serial \(serial)" }
+        if DiskScanner.isUsableSerial(serial) { return "Serial \(serial)" }
         return "none"
     }
 
@@ -349,7 +350,7 @@ enum DiskScanner {
             ?? "Unknown device"
         let diskUUID = (d["DiskUUID"] as? String) ?? ""
         let mediaUUID = (d["MediaUUID"] as? String) ?? ""
-        let serial = serialFromInfo(d)
+        let serial = usableSerial(serialFromInfo(d))
 
         let category: DiskCategory
         let protoLower = proto.lowercased()
@@ -380,7 +381,7 @@ enum DiskScanner {
     }
 
     static func diskWithLiveSerial(_ disk: Disk) -> Disk {
-        if !disk.serial.isEmpty { return disk }
+        if isUsableSerial(disk.serial) { return disk }
         let live = hardwareSerial(bsdName: disk.id)
         if live.isEmpty { return disk }
         return Disk(id: disk.id,
@@ -404,7 +405,7 @@ enum DiskScanner {
         for key in keys {
             if let value = d[key] as? String {
                 let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !trimmed.isEmpty { return trimmed }
+                if isUsableSerial(trimmed) { return trimmed }
             }
         }
         return ""
@@ -431,12 +432,24 @@ enum DiskScanner {
     /// Nodes are ordered from the BSD media node toward the root.
     static func serialFromRegistryNodes(_ nodes: [RegistrySerialNode]) -> String {
         if let card = nodes.first(where: { $0.hasCardCharacteristics }) {
-            return card.serial
+            return usableSerial(card.serial)
         }
-        for node in nodes where !node.serial.isEmpty {
+        for node in nodes where isUsableSerial(node.serial) {
             return node.serial
         }
         return ""
+    }
+
+    /// Empty and all-zero serials are not identifiers. A blank CID must not
+    /// make two cards look like the same device, and must not allow a wipe.
+    static func isUsableSerial(_ serial: String) -> Bool {
+        let trimmed = serial.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty { return false }
+        return trimmed.contains(where: { $0 != "0" })
+    }
+
+    static func usableSerial(_ serial: String) -> String {
+        isUsableSerial(serial) ? serial.trimmingCharacters(in: .whitespacesAndNewlines) : ""
     }
 
     static func registrySerialNodes(bsdName: String) -> [RegistrySerialNode] {
@@ -469,10 +482,10 @@ enum DiskScanner {
               let dict = cf as? [String: Any] else {
             return (false, "")
         }
-        let fromCard = serialString(dict["Serial Number"])
+        let fromCard = usableSerial(serialString(dict["Serial Number"]))
         if !fromCard.isEmpty { return (true, fromCard) }
         if let cfSerial = IORegistryEntryCreateCFProperty(service, "Serial Number" as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue() {
-            let fromNode = serialString(cfSerial)
+            let fromNode = usableSerial(serialString(cfSerial))
             if !fromNode.isEmpty { return (true, fromNode) }
         }
         return (true, "")
@@ -497,13 +510,13 @@ enum DiskScanner {
         let keys = ["USB Serial Number", "Serial Number", "kUSBSerialNumberString", "Serial"]
         for key in keys {
             if let cf = IORegistryEntryCreateCFProperty(service, key as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue() {
-                let serial = serialString(cf)
+                let serial = usableSerial(serialString(cf))
                 if !serial.isEmpty { return serial }
             }
         }
         if let cf = IORegistryEntryCreateCFProperty(service, "Device Characteristics" as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue(),
            let dict = cf as? [String: Any] {
-            let serial = serialString(dict["Serial Number"])
+            let serial = usableSerial(serialString(dict["Serial Number"]))
             if !serial.isEmpty { return serial }
         }
         return nil
@@ -518,6 +531,7 @@ enum DiskScanner {
         if let infoData, let d = plist(infoData) {
             liveSerial = serialFromInfo(d)
         }
+        liveSerial = usableSerial(liveSerial)
         if liveSerial.isEmpty {
             liveSerial = hardwareSerial(bsdName: disk.id)
         }
@@ -540,10 +554,10 @@ enum DiskScanner {
         let scannedHasUUID = !disk.diskUUID.isEmpty || !disk.mediaUUID.isEmpty
         let liveHasUUID = !diskUUID.isEmpty || !mediaUUID.isEmpty
         if !scannedHasUUID || !liveHasUUID {
-            return !disk.serial.isEmpty && !serial.isEmpty && disk.serial == serial
+            return isUsableSerial(disk.serial) && isUsableSerial(serial) && disk.serial == serial
         }
-        if !disk.serial.isEmpty || !serial.isEmpty {
-            return !disk.serial.isEmpty && !serial.isEmpty && disk.serial == serial
+        if isUsableSerial(disk.serial) || isUsableSerial(serial) {
+            return isUsableSerial(disk.serial) && isUsableSerial(serial) && disk.serial == serial
         }
         return true
     }
@@ -567,8 +581,8 @@ enum DiskScanner {
             ?? "Unknown device").trimmingCharacters(in: .whitespaces)
         let diskUUID = (d["DiskUUID"] as? String) ?? ""
         let mediaUUID = (d["MediaUUID"] as? String) ?? ""
-        var serial = serialFromInfo(d)
-        if serial.isEmpty { serial = liveSerial.trimmingCharacters(in: .whitespacesAndNewlines) }
+        var serial = usableSerial(serialFromInfo(d))
+        if serial.isEmpty { serial = usableSerial(liveSerial) }
         let isInternal = (d["Internal"] as? Bool) ?? false
         let removable = (d["RemovableMedia"] as? Bool)
             ?? (d["Removable"] as? Bool)

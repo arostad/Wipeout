@@ -884,6 +884,10 @@ final class FormatRunner: ObservableObject {
           if [ -z "$serial" ] && [ -n "${WIPEOUT_ID_HELPER:-}" ] && [ -x "$WIPEOUT_ID_HELPER" ]; then
             serial=$("$WIPEOUT_ID_HELPER" "$NAME" 2>/dev/null || true)
           fi
+          case "$serial" in
+            *[!0]*) ;;
+            *) serial="" ;;
+          esac
           internal=$(plist_raw "$info" Internal)
           removable=$(plist_raw "$info" RemovableMedia)
           if [ -z "$removable" ]; then removable=$(plist_raw "$info" Removable); fi
