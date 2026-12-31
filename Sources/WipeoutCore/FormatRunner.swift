@@ -461,33 +461,138 @@ final class FormatRunner: ObservableObject {
         runAttempt()
     }
 
+    /// Total time spent retrying an eject before giving up.
+    static let ejectRetryBudget: TimeInterval = 4
+
+    enum EjectResolution: Equatable {
+        case ejected
+        case failed(String)
+    }
+
+    /// A successful eject, or a disk that vanished mid-eject, counts as ejected.
+    /// A disk that is still present is a failure, and the blocking process is named when known.
+    static func ejectResolution(exitOK: Bool, diskPresent: Bool, blocker: String?) -> EjectResolution {
+        if exitOK || !diskPresent { return .ejected }
+        if let blocker, !blocker.isEmpty {
+            return .failed("\(blocker) is using the drive. Quit it, then click Eject again or use Finder.")
+        }
+        return .failed("Quit any app using the drive, then click Eject again or use Finder.")
+    }
+
+    /// First process named by `lsof` on the mount point, if any.
+    static func blockerName(fromLsof output: String) -> String? {
+        for line in output.split(separator: "\n") {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if trimmed.isEmpty || trimmed.hasPrefix("COMMAND") { continue }
+            let command = trimmed.split(whereSeparator: { $0.isWhitespace }).first.map(String.init) ?? ""
+            if !command.isEmpty { return command }
+        }
+        return nil
+    }
+
+    static func diskDevicePresent(_ bsdName: String) -> Bool {
+        let r = shell("/usr/sbin/diskutil", ["info", "-plist", "/dev/\(bsdName)"])
+        return r.status == 0
+    }
+
     /// Eject the drive that was just formatted. Runs as the logged-in user.
+    /// Retries are bounded to a few seconds. If the disk disappears, that is
+    /// reported as ejected even when diskutil returned an error.
     func eject(_ disk: Disk, completion: @escaping () -> Void) {
         guard !isRunning else { return }
         isRunning = true
         let name = disk.id
         emit(.step, "Ejecting \(name)…")
         DispatchQueue.global(qos: .userInitiated).async {
-            let r = shell("/usr/sbin/diskutil", ["eject", disk.devNode])
-            let out = String(data: r.out, encoding: .utf8) ?? ""
-            DispatchQueue.main.async {
-                for l in (out + r.err).split(separator: "\n") { self.emit(.detail, String(l)) }
+            let deadline = Date().addingTimeInterval(FormatRunner.ejectRetryBudget)
+            var lines: [String] = []
+            var exitOK = false
+            while Date() < deadline {
+                if !FormatRunner.diskDevicePresent(name) {
+                    exitOK = false
+                    break
+                }
+                let remaining = max(0.2, deadline.timeIntervalSinceNow)
+                let r = FormatRunner.shellWithTimeout("/usr/sbin/diskutil", ["eject", disk.devNode], timeout: remaining)
+                let out = String(data: r.out, encoding: .utf8) ?? ""
+                lines.append(contentsOf: (out + r.err).split(separator: "\n").map(String.init))
                 if r.status == 0 {
+                    exitOK = true
+                    break
+                }
+                if !FormatRunner.diskDevicePresent(name) { break }
+                Thread.sleep(forTimeInterval: 0.25)
+            }
+            let present = FormatRunner.diskDevicePresent(name)
+            let blocker = present ? FormatRunner.blockingProcess(for: disk, diskutilMessage: lines.joined(separator: "\n")) : nil
+            let resolution = FormatRunner.ejectResolution(exitOK: exitOK, diskPresent: present, blocker: blocker)
+            DispatchQueue.main.async {
+                for l in lines { self.emit(.detail, l) }
+                switch resolution {
+                case .ejected:
                     self.emit(.success, "Ejected \(name). You can unplug the drive.")
                     self.outcome = .ejected(title: "Ejected", detail: "\(disk.mediaName) is safe to unplug.")
-                } else {
-                    self.emit(.error, "Couldn't eject \(name). Quit any app using the drive and try again.")
-                    self.outcome = .failure(title: "Eject failed",
-                                            detail: "Quit any app using \(name), then click Eject again or use Finder.")
-                }
-                if r.status == 0 {
                     self.readyDisk = nil
                     self.readyKey = nil
+                case .failed(let detail):
+                    self.emit(.error, "Couldn't eject \(name). \(detail)")
+                    self.outcome = .failure(title: "Eject failed", detail: detail)
                 }
                 self.isRunning = false
                 completion()
             }
         }
+    }
+
+    private static func blockingProcess(for disk: Disk, diskutilMessage: String) -> String? {
+        var mounts: [String] = []
+        let info = shell("/usr/sbin/diskutil", ["info", "-plist", disk.devNode])
+        if let d = plist(info.out), let mount = d["MountPoint"] as? String, !mount.isEmpty {
+            mounts.append(mount)
+        }
+        for volume in disk.volumeNames where !volume.isEmpty {
+            let path = "/Volumes/\(volume)"
+            if !mounts.contains(path) { mounts.append(path) }
+        }
+        for mount in mounts {
+            let listed = shell("/usr/sbin/lsof", [mount])
+            let text = String(data: listed.out, encoding: .utf8) ?? ""
+            if let name = blockerName(fromLsof: text) { return name }
+        }
+        let lower = diskutilMessage.lowercased()
+        if lower.contains("mds") || lower.contains("spotlight") { return "Spotlight" }
+        return nil
+    }
+
+    /// Run a command and stop it if it exceeds `timeout`.
+    static func shellWithTimeout(_ path: String, _ args: [String], timeout: TimeInterval) -> (status: Int32, out: Data, err: String) {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: path)
+        p.arguments = args
+        let outPipe = Pipe()
+        let errPipe = Pipe()
+        p.standardOutput = outPipe
+        p.standardError = errPipe
+        do {
+            try p.run()
+        } catch {
+            return (-1, Data(), "launch failed: \(error.localizedDescription)")
+        }
+        let group = DispatchGroup()
+        group.enter()
+        DispatchQueue.global(qos: .userInitiated).async {
+            p.waitUntilExit()
+            group.leave()
+        }
+        if group.wait(timeout: .now() + timeout) == .timedOut {
+            p.terminate()
+            _ = group.wait(timeout: .now() + 0.5)
+            if p.isRunning { kill(p.processIdentifier, SIGKILL) }
+        }
+        let outData = outPipe.fileHandleForReading.readDataToEndOfFile()
+        let errData = errPipe.fileHandleForReading.readDataToEndOfFile()
+        let status = p.isRunning ? Int32(-1) : p.terminationStatus
+        return (status, outData, String(data: errData, encoding: .utf8) ?? "")
     }
 
     // MARK: Running

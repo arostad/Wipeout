@@ -896,6 +896,26 @@ final class WipeoutTests: XCTestCase {
         XCTAssertEqual(stillSelected.selectedID, "disk5")
     }
 
+    func testEjectTreatsDiskVanishingMidEjectAsEjected() {
+        XCTAssertEqual(
+            FormatRunner.ejectResolution(exitOK: false, diskPresent: false, blocker: "mds"),
+            .ejected
+        )
+        XCTAssertEqual(
+            FormatRunner.ejectResolution(exitOK: true, diskPresent: true, blocker: nil),
+            .ejected
+        )
+        XCTAssertEqual(
+            FormatRunner.ejectResolution(exitOK: false, diskPresent: true, blocker: "mds"),
+            .failed("mds is using the drive. Quit it, then click Eject again or use Finder.")
+        )
+        XCTAssertEqual(FormatRunner.blockerName(fromLsof: """
+        COMMAND   PID USER   FD   TYPE DEVICE SIZE/OFF NODE NAME
+        mds       412 andy  txt    REG   1,16     1234  99 /Volumes/USB
+        """), "mds")
+        XCTAssertLessThanOrEqual(FormatRunner.ejectRetryBudget, 5)
+    }
+
     func testConfirmDialogDismissesWhenSelectedDriveDisappears() throws {
         let disks = DiskScanner.scan(
             listPlist: try fixture("usb-list.plist"),
