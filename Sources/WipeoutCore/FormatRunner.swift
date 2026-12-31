@@ -790,6 +790,12 @@ final class FormatRunner: ObservableObject {
         }
     }
 
+    /// Sidecar written when a destructive step begins, so the elevated retry
+    /// still knows the disk may already be partly erased.
+    static func eraseStartedFlagURL(logPath: String) -> URL {
+        URL(fileURLWithPath: logPath + ".erase-started")
+    }
+
     /// A zero pass counts as finished only when diskutil exits 0, does not print
     /// the zeroDisk cancel line, and prints `Finished erase on` the actual target.
     /// A volume name that merely contains "canceled" does not fail the pass.
@@ -1064,7 +1070,12 @@ final class FormatRunner: ObservableObject {
         EXPECT_VENDOR="${WIPEOUT_VENDOR:-}"
         EXPECT_MODEL="${WIPEOUT_MODEL:-}"
         EXPECT_WEAK="${WIPEOUT_WEAK:-0}"
-        ERASE_STARTED=0
+        ERASE_FLAG="${WIPEOUT_LOG}.erase-started"
+        if [ -f "$ERASE_FLAG" ]; then
+          ERASE_STARTED=1
+        else
+          ERASE_STARTED=0
+        fi
         MB=$(( SIZE / 1048576 ))
 
         step() { echo "@@STEP $*"; }
@@ -1340,7 +1351,10 @@ final class FormatRunner: ObservableObject {
 
         step "Clearing the old partition map…"
         verify_target
-        if [ "$DRY" -eq 0 ]; then ERASE_STARTED=1; fi
+        if [ "$DRY" -eq 0 ]; then
+          ERASE_STARTED=1
+          : > "$ERASE_FLAG"
+        fi
         run diskutil eraseDisk free NONE "$SCHEME" "$DISK"
         if [ $? -ne 0 ] && [ "$DRY" -eq 0 ]; then
           err "Couldn't clear the old partition map. Stopping so the disk is not left in a partial state."

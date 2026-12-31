@@ -1690,6 +1690,24 @@ final class WipeoutTests: XCTestCase {
         XCTAssertFalse(after.partitioned)
     }
 
+    func testElevatedRetryKeepsTheEraseStartedFlag() throws {
+        let first = try runDuplicateScript(listMode: .failAfterErase, keepDirectory: true)
+        XCTAssertEqual(first.status, 25, "status \(first.status) log:\n\(first.log)")
+        XCTAssertTrue(first.log.contains("The disk may be partly erased."), first.log)
+        let flag = FormatRunner.eraseStartedFlagURL(logPath: first.logPath)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: flag.path))
+
+        let retry = try runDuplicateScript(
+            listMode: .fail,
+            existingDirectory: first.directory
+        )
+        XCTAssertEqual(retry.status, 25, "status \(retry.status) log:\n\(retry.log)")
+        XCTAssertTrue(retry.log.contains("The disk may be partly erased."), retry.log)
+        XCTAssertTrue(retry.log.contains("Click Rescan, then run the format again."), retry.log)
+        XCTAssertFalse(retry.log.contains("Nothing was erased."), retry.log)
+        try? FileManager.default.removeItem(at: first.directory)
+    }
+
     func testScriptRefusesWhenAnotherDiskInfoIsUnreadable() throws {
         let unreadable = try runDuplicateScript(listMode: .unreadableSibling)
         XCTAssertEqual(unreadable.status, 25, "status \(unreadable.status) log:\n\(unreadable.log)")
@@ -1745,18 +1763,25 @@ final class WipeoutTests: XCTestCase {
     }
 
     private func runDuplicateScript(
-        listMode: DuplicateListMode
-    ) throws -> (status: Int32, log: String, partitioned: Bool, zeroed: Bool) {
+        listMode: DuplicateListMode,
+        existingDirectory: URL? = nil,
+        keepDirectory: Bool = false,
+        appendLog: Bool = false
+    ) throws -> (status: Int32, log: String, partitioned: Bool, zeroed: Bool, directory: URL, logPath: String) {
         let disk = try XCTUnwrap(DiskScanner.disk(
             from: try fixture("duplicate-strong-disk5-info.plist"),
             ident: "disk5",
             volumes: [],
             bootWholes: []
         ))
-        let dir = FileManager.default.temporaryDirectory
+        let dir = existingDirectory ?? FileManager.default.temporaryDirectory
             .appendingPathComponent("wipeout-dup-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: dir) }
+        defer {
+            if !keepDirectory && existingDirectory == nil {
+                try? FileManager.default.removeItem(at: dir)
+            }
+        }
 
         let info5 = dir.appendingPathComponent("disk5.plist")
         let info6 = dir.appendingPathComponent("disk6.plist")
@@ -1859,7 +1884,9 @@ final class WipeoutTests: XCTestCase {
             result.status,
             log,
             FileManager.default.fileExists(atPath: marker.path),
-            FileManager.default.fileExists(atPath: zeroedFlag.path)
+            FileManager.default.fileExists(atPath: zeroedFlag.path),
+            dir,
+            logURL.path
         )
     }
 }
