@@ -896,6 +896,24 @@ final class WipeoutTests: XCTestCase {
         XCTAssertEqual(stillSelected.selectedID, "disk5")
     }
 
+    func testConfirmDialogDismissesWhenSelectedDriveDisappears() throws {
+        let disks = DiskScanner.scan(
+            listPlist: try fixture("usb-list.plist"),
+            infoPlists: [
+                "disk4": try fixture("usb-disk4-info.plist"),
+                "disk6": try fixture("internal-sd-disk6-info.plist"),
+            ],
+            bootMountPlists: []
+        )
+        XCTAssertFalse(EraseConfirmation.shouldDismiss(selectedID: "disk4", disks: disks))
+        XCTAssertTrue(EraseConfirmation.shouldDismiss(selectedID: "disk4", disks: []))
+        XCTAssertTrue(EraseConfirmation.shouldDismiss(selectedID: "", disks: disks))
+        XCTAssertEqual(
+            EraseConfirmation.driveChangedMessage,
+            "Drive changed or removed. Nothing was erased."
+        )
+    }
+
     private func parsedDisk(protocolName: String, removable: Bool, ejectable: Bool) throws -> Disk {
         let xml = """
         <?xml version="1.0" encoding="UTF-8"?>

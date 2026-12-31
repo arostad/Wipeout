@@ -741,6 +741,9 @@ struct ContentView: View {
         .onChange(of: settingsKey) { _ in runner.clearReady() }
         .onChange(of: selectedID) { newValue in
             selectedIdentity = disks.first(where: { $0.id == newValue })?.identityKey ?? ""
+            if confirming && EraseConfirmation.shouldDismiss(selectedID: newValue, disks: disks) {
+                confirming = false
+            }
         }
         .onChange(of: showInternal) { _ in
             reconcileSelection()
@@ -962,11 +965,18 @@ struct ContentView: View {
         }
         selectedID = ""
         selectedIdentity = ""
+        if confirming {
+            confirming = false
+        }
         runner.appendLocal("The selected drive changed or was removed. Pick a drive again.")
     }
 
     private func launch() {
-        guard let d = selected else { return }
+        guard let d = selected else {
+            confirming = false
+            runner.appendLocal(EraseConfirmation.driveChangedMessage)
+            return
+        }
         runner.start(disk: d, fs: fs, volumeName: volumeName, dryRun: dryRun, deepWipe: deepWipe,
                      schemeOverride: fs.allowsSchemeOverride ? uefiScheme : nil,
                      settingsKey: settingsKey)

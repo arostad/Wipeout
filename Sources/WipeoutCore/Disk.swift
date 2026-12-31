@@ -686,6 +686,16 @@ enum DiskScanner {
     }
 }
 
+/// Confirm-dialog rules when the selected drive disappears before Erase.
+enum EraseConfirmation {
+    static let driveChangedMessage = "Drive changed or removed. Nothing was erased."
+
+    /// The open confirm dialog is stale once the selected disk is gone.
+    static func shouldDismiss(selectedID: String, disks: [Disk]) -> Bool {
+        selectedID.isEmpty || !disks.contains(where: { $0.id == selectedID })
+    }
+}
+
 // MARK: - DiskArbitration attach / detach
 
 /// Refreshes the disk list when a disk appears or disappears.
