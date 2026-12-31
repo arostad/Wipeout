@@ -1138,7 +1138,7 @@ final class FormatRunner: ObservableObject {
         }
 
         refuse_duplicates() {
-          local list other info i found oserial ouuid omedia_uuid osize omedia
+          local list other info i found oserial ouuid omedia_uuid osize omedia oprotocol
           if ! list=$("$DISKUTIL" list -plist physical 2>/dev/null); then
             err "Refused: could not list connected drives. Nothing was erased."
             exit 25
@@ -1169,6 +1169,10 @@ final class FormatRunner: ObservableObject {
             omedia="${omedia%"${omedia##*[![:space:]]}"}"
             oserial=$(plist_raw "$info" SerialNumber)
             if [ -z "$oserial" ]; then oserial=$(plist_raw "$info" "Serial Number"); fi
+            oprotocol=$(plist_raw "$info" BusProtocol)
+            if [ -z "$oserial" ] && [ -n "${WIPEOUT_ID_HELPER:-}" ] && [ -x "$WIPEOUT_ID_HELPER" ]; then
+              oserial=$("$WIPEOUT_ID_HELPER" "$other" "$oprotocol" 2>/dev/null || true)
+            fi
             oserial=$(usable_serial "$oserial")
             if [ -n "$EXPECT_DISK_UUID" ] && [ -n "$ouuid" ] && [ "$ouuid" = "$EXPECT_DISK_UUID" ]; then
               err "Two identical drives are connected with the same serial number. Unplug one, then click Rescan."

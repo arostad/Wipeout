@@ -1533,6 +1533,109 @@ final class WipeoutTests: XCTestCase {
         )
     }
 
+    func testScriptRefusesIORegistryOnlyDuplicateSerials() throws {
+        let plistDisk = try XCTUnwrap(DiskScanner.disk(
+            from: try fixture("ioreg-dup-disk5-info.plist"),
+            ident: "disk5",
+            volumes: [],
+            bootWholes: []
+        ))
+        XCTAssertEqual(plistDisk.serial, "")
+
+        let resolved = Disk(
+            id: plistDisk.id,
+            mediaName: plistDisk.mediaName,
+            sizeBytes: plistDisk.sizeBytes,
+            busProtocol: plistDisk.busProtocol,
+            isInternal: plistDisk.isInternal,
+            isRemovable: plistDisk.isRemovable,
+            isEjectable: plistDisk.isEjectable,
+            isSolidState: plistDisk.isSolidState,
+            isBootDisk: plistDisk.isBootDisk,
+            volumeNames: plistDisk.volumeNames,
+            category: plistDisk.category,
+            diskUUID: plistDisk.diskUUID,
+            mediaUUID: plistDisk.mediaUUID,
+            serial: "USBSTICKSERIAL01",
+            vendor: plistDisk.vendor,
+            model: plistDisk.model
+        )
+
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("wipeout-ioreg-dup-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let info5 = dir.appendingPathComponent("disk5.plist")
+        let info6 = dir.appendingPathComponent("disk6.plist")
+        try fixture("ioreg-dup-disk5-info.plist").write(to: info5)
+        try fixture("ioreg-dup-disk6-info.plist").write(to: info6)
+        try wholeDiskListPlist(["disk5", "disk6"]).write(to: dir.appendingPathComponent("list.plist"))
+
+        let stub = dir.appendingPathComponent("diskutil")
+        let stubBody = """
+        #!/bin/bash
+        if [ "$1" = "info" ] && [ "$2" = "-plist" ]; then
+          if [ "$3" = "/dev/disk5" ] || [ "$3" = "disk5" ]; then
+            cat \(FormatRunner.shellSingleQuoted(info5.path))
+            exit 0
+          fi
+          if [ "$3" = "/dev/disk6" ] || [ "$3" = "disk6" ]; then
+            cat \(FormatRunner.shellSingleQuoted(info6.path))
+            exit 0
+          fi
+          exit 1
+        fi
+        if [ "$1" = "list" ] && [ "$2" = "-plist" ]; then
+          cat \(FormatRunner.shellSingleQuoted(dir.appendingPathComponent("list.plist").path))
+          exit 0
+        fi
+        if [ "$1" = "list" ]; then
+          echo "stub list"
+          exit 0
+        fi
+        echo "unexpected diskutil $*" >&2
+        exit 1
+        """
+        try stubBody.write(to: stub, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: stub.path)
+
+        let helper = dir.appendingPathComponent("wipeout-id")
+        let helperBody = """
+        #!/bin/bash
+        if [ "$1" = "vendor" ]; then
+          echo SanDisk
+          exit 0
+        fi
+        echo USBSTICKSERIAL01
+        """
+        try helperBody.write(to: helper, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: helper.path)
+
+        let scriptURL = dir.appendingPathComponent("wipeout.sh")
+        let logURL = dir.appendingPathComponent("wipeout.log")
+        try FormatRunner.scriptBody(diskutilPath: stub.path).write(to: scriptURL, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: scriptURL.path)
+
+        var env = FormatRunner.scriptEnvironment(
+            disk: resolved,
+            fs: .exfat,
+            volumeName: "USB",
+            dryRun: true,
+            deepWipe: false,
+            scheme: "MBR",
+            logPath: logURL.path
+        )
+        env["WIPEOUT_ID_HELPER"] = helper.path
+        XCTAssertEqual(env["WIPEOUT_SERIAL"], "USBSTICKSERIAL01")
+
+        let result = shell("/bin/bash", [scriptURL.path], environment: env)
+        let log = (try? String(contentsOf: logURL, encoding: .utf8)) ?? ""
+        XCTAssertEqual(result.status, 25, "status \(result.status) log:\n\(log)\nstderr:\n\(result.err)")
+        XCTAssertTrue(log.contains(DiskScanner.duplicateIdentityMessage), log)
+        XCTAssertTrue(FormatRunner.scriptBody().contains("\"$WIPEOUT_ID_HELPER\" \"$other\""))
+    }
+
     func testFailedDiskListingRefusesTheDuplicateCheck() throws {
         let selected = try XCTUnwrap(DiskScanner.disk(
             from: try fixture("duplicate-strong-disk5-info.plist"),
