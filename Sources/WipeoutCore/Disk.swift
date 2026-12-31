@@ -72,23 +72,79 @@ struct Disk: Identifiable, Hashable {
     let mediaUUID: String
     /// Hardware serial from diskutil or IORegistry, recorded at scan time. Empty when none is reported.
     let serial: String
+    /// Vendor string when diskutil or IORegistry reports one. Empty otherwise.
+    let vendor: String
+    /// Model string used with a weak serial. Falls back to the media name.
+    let model: String
+
+    init(
+        id: String,
+        mediaName: String,
+        sizeBytes: Int64,
+        busProtocol: String,
+        isInternal: Bool,
+        isRemovable: Bool,
+        isEjectable: Bool,
+        isSolidState: Bool,
+        isBootDisk: Bool,
+        volumeNames: [String],
+        category: DiskCategory,
+        diskUUID: String,
+        mediaUUID: String,
+        serial: String,
+        vendor: String = "",
+        model: String = ""
+    ) {
+        self.id = id
+        self.mediaName = mediaName
+        self.sizeBytes = sizeBytes
+        self.busProtocol = busProtocol
+        self.isInternal = isInternal
+        self.isRemovable = isRemovable
+        self.isEjectable = isEjectable
+        self.isSolidState = isSolidState
+        self.isBootDisk = isBootDisk
+        self.volumeNames = volumeNames
+        self.category = category
+        self.diskUUID = diskUUID
+        self.mediaUUID = mediaUUID
+        self.serial = serial
+        self.vendor = vendor
+        self.model = model.isEmpty ? mediaName : model
+    }
 
     /// Stable identity captured at scan time: UUIDs, serial, size, and media name.
+    /// A weak placeholder serial also includes vendor and model so two such sticks differ.
     var identityKey: String {
-        "\(diskUUID)|\(mediaUUID)|\(serial)|\(sizeBytes)|\(mediaName)"
+        if DiskScanner.isWeakSerial(serial) {
+            return "\(diskUUID)|\(mediaUUID)|\(serial)|\(sizeBytes)|\(model)|\(vendor)"
+        }
+        return "\(diskUUID)|\(mediaUUID)|\(serial)|\(sizeBytes)|\(mediaName)"
     }
 
     /// A disk UUID, media UUID, or hardware serial. Size and media name alone are not enough.
-    /// An empty or all-zero serial is not an ID.
+    /// An empty or all-zero serial is not an ID. A weak serial counts only together with size and model.
     var hasStableIdentity: Bool {
-        !diskUUID.isEmpty || !mediaUUID.isEmpty || DiskScanner.isUsableSerial(serial)
+        if !diskUUID.isEmpty || !mediaUUID.isEmpty { return true }
+        guard DiskScanner.isUsableSerial(serial) else { return false }
+        if DiskScanner.isWeakSerial(serial) {
+            return sizeBytes > 0 && !model.isEmpty
+        }
+        return true
     }
 
     /// Human-readable stable identifier for the confirmation alert.
     var stableIDLabel: String {
         if !diskUUID.isEmpty { return "Disk UUID \(diskUUID)" }
         if !mediaUUID.isEmpty { return "Media UUID \(mediaUUID)" }
-        if DiskScanner.isUsableSerial(serial) { return "Serial \(serial)" }
+        if DiskScanner.isUsableSerial(serial) {
+            if DiskScanner.isWeakSerial(serial) {
+                var parts = ["Serial \(serial)", sizeString, model]
+                if !vendor.isEmpty { parts.append(vendor) }
+                return parts.joined(separator: " · ")
+            }
+            return "Serial \(serial)"
+        }
         return "none"
     }
 
@@ -274,7 +330,10 @@ enum DiskScanner {
                 formatted,
                 diskUUID: current.diskUUID,
                 mediaUUID: current.mediaUUID,
-                serial: current.serial
+                serial: current.serial,
+                sizeBytes: current.sizeBytes,
+                model: current.model,
+                vendor: current.vendor
               ) else {
             return RescanSelection(selectedID: "", selectedIdentity: "", clearedBecauseChanged: true)
         }
@@ -373,6 +432,8 @@ enum DiskScanner {
         let diskUUID = (d["DiskUUID"] as? String) ?? ""
         let mediaUUID = (d["MediaUUID"] as? String) ?? ""
         let serial = usableSerial(serialFromInfo(d))
+        let vendor = vendorFromInfo(d)
+        let model = media.trimmingCharacters(in: .whitespaces)
 
         let category: DiskCategory
         let protoLower = proto.lowercased()
@@ -399,7 +460,9 @@ enum DiskScanner {
                     category: category,
                     diskUUID: diskUUID,
                     mediaUUID: mediaUUID,
-                    serial: serial)
+                    serial: serial,
+                    vendor: vendor,
+                    model: model)
     }
 
     static func diskWithLiveSerial(_ disk: Disk) -> Disk {
@@ -419,7 +482,20 @@ enum DiskScanner {
                     category: disk.category,
                     diskUUID: disk.diskUUID,
                     mediaUUID: disk.mediaUUID,
-                    serial: live)
+                    serial: live,
+                    vendor: disk.vendor,
+                    model: disk.model)
+    }
+
+    static func vendorFromInfo(_ d: [String: Any]) -> String {
+        let keys = ["VendorName", "Vendor Name", "USB Vendor Name", "DeviceVendor"]
+        for key in keys {
+            if let value = d[key] as? String {
+                let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmed.isEmpty { return trimmed }
+            }
+        }
+        return ""
     }
 
     static func serialFromInfo(_ d: [String: Any]) -> String {
@@ -475,6 +551,42 @@ enum DiskScanner {
         let trimmed = serial.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.isEmpty { return false }
         return trimmed.contains(where: { $0 != "0" })
+    }
+
+    /// Placeholder serials shared across units: one repeated character, or a
+    /// sequential digit run such as 12345678. These are not unique by themselves.
+    static func isWeakSerial(_ serial: String) -> Bool {
+        let trimmed = serial.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !isUsableSerial(trimmed) { return true }
+        if Set(trimmed).count == 1 { return true }
+        return hasSequentialDigitRun(trimmed, minimum: 6)
+    }
+
+    private static func hasSequentialDigitRun(_ serial: String, minimum: Int) -> Bool {
+        let chars = Array(serial)
+        var index = 0
+        while index < chars.count {
+            guard chars[index].isNumber else {
+                index += 1
+                continue
+            }
+            var end = index + 1
+            while end < chars.count && chars[end].isNumber { end += 1 }
+            if end - index >= minimum && isSequentialDigits(Array(chars[index..<end])) {
+                return true
+            }
+            index = end
+        }
+        return false
+    }
+
+    private static func isSequentialDigits(_ digits: [Character]) -> Bool {
+        guard digits.count >= 2 else { return false }
+        let values = digits.compactMap { $0.wholeNumberValue }
+        guard values.count == digits.count else { return false }
+        let ascending = zip(values, values.dropFirst()).allSatisfy { $1 == $0 + 1 }
+        let descending = zip(values, values.dropFirst()).allSatisfy { $1 == $0 - 1 }
+        return ascending || descending
     }
 
     static func usableSerial(_ serial: String) -> String {
@@ -570,6 +682,22 @@ enum DiskScanner {
     /// Empty or missing identifiers never count as a match. When both sides
     /// lack UUIDs, the hardware serial must be present and equal.
     static func stableIdentityMatches(_ disk: Disk, diskUUID: String, mediaUUID: String, serial: String) -> Bool {
+        stableIdentityMatches(disk, diskUUID: diskUUID, mediaUUID: mediaUUID, serial: serial,
+                              sizeBytes: disk.sizeBytes, model: disk.model, vendor: disk.vendor)
+    }
+
+    /// Empty or missing identifiers never count as a match. When both sides
+    /// lack UUIDs, the hardware serial must be present and equal. A weak
+    /// placeholder serial must also match size, model, and vendor.
+    static func stableIdentityMatches(
+        _ disk: Disk,
+        diskUUID: String,
+        mediaUUID: String,
+        serial: String,
+        sizeBytes: Int64,
+        model: String,
+        vendor: String
+    ) -> Bool {
         if !disk.diskUUID.isEmpty || !diskUUID.isEmpty {
             if disk.diskUUID.isEmpty || diskUUID.isEmpty || disk.diskUUID != diskUUID {
                 return false
@@ -582,11 +710,16 @@ enum DiskScanner {
         }
         let scannedHasUUID = !disk.diskUUID.isEmpty || !disk.mediaUUID.isEmpty
         let liveHasUUID = !diskUUID.isEmpty || !mediaUUID.isEmpty
+        let serialMatches = isUsableSerial(disk.serial) && isUsableSerial(serial) && disk.serial == serial
         if !scannedHasUUID || !liveHasUUID {
-            return isUsableSerial(disk.serial) && isUsableSerial(serial) && disk.serial == serial
+            guard serialMatches else { return false }
+        } else if isUsableSerial(disk.serial) || isUsableSerial(serial) {
+            guard serialMatches else { return false }
         }
-        if isUsableSerial(disk.serial) || isUsableSerial(serial) {
-            return isUsableSerial(disk.serial) && isUsableSerial(serial) && disk.serial == serial
+        if isWeakSerial(disk.serial) || isWeakSerial(serial) {
+            if disk.sizeBytes != sizeBytes { return false }
+            if disk.model != model { return false }
+            if disk.vendor != vendor { return false }
         }
         return true
     }
@@ -624,7 +757,16 @@ enum DiskScanner {
         if !disk.hasStableIdentity || (diskUUID.isEmpty && mediaUUID.isEmpty && serial.isEmpty) {
             return "\(disk.devNode) has no stable identifier (disk UUID, media UUID, or hardware serial)."
         }
-        if !stableIdentityMatches(disk, diskUUID: diskUUID, mediaUUID: mediaUUID, serial: serial) {
+        let liveVendor = vendorFromInfo(d)
+        if !stableIdentityMatches(
+            disk,
+            diskUUID: diskUUID,
+            mediaUUID: mediaUUID,
+            serial: serial,
+            sizeBytes: size,
+            model: media,
+            vendor: liveVendor
+        ) {
             return "\(disk.devNode) is not the same device that was selected."
         }
         if size != disk.sizeBytes {

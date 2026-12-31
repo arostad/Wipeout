@@ -896,6 +896,72 @@ final class WipeoutTests: XCTestCase {
         XCTAssertEqual(stillSelected.selectedID, "disk5")
     }
 
+    func testWeakPlaceholderSerialsGetDistinctCombinedIDs() {
+        XCTAssertTrue(DiskScanner.isWeakSerial("12345678ACF2"))
+        XCTAssertTrue(DiskScanner.isWeakSerial("AAAAAAAA"))
+        XCTAssertTrue(DiskScanner.isWeakSerial("00000000"))
+        XCTAssertFalse(DiskScanner.isWeakSerial("USBSTICKSERIAL01"))
+        XCTAssertFalse(DiskScanner.isWeakSerial("DT20SERIAL01"))
+
+        let small = placeholderStick(size: 32_000_000_000, model: "Extreme Pro", vendor: "SanDisk")
+        let large = placeholderStick(size: 128_000_000_000, model: "Extreme Pro", vendor: "SanDisk")
+        let otherModel = placeholderStick(size: 128_000_000_000, model: "Ultra", vendor: "SanDisk")
+        XCTAssertNotEqual(small.identityKey, large.identityKey)
+        XCTAssertNotEqual(large.identityKey, otherModel.identityKey)
+        XCTAssertTrue(small.stableIDLabel.contains("12345678ACF2"), small.stableIDLabel)
+        XCTAssertTrue(small.stableIDLabel.contains(small.sizeString), small.stableIDLabel)
+        XCTAssertTrue(small.stableIDLabel.contains("Extreme Pro"), small.stableIDLabel)
+
+        XCTAssertFalse(DiskScanner.stableIdentityMatches(
+            large,
+            diskUUID: "",
+            mediaUUID: "",
+            serial: "12345678ACF2",
+            sizeBytes: small.sizeBytes,
+            model: small.model,
+            vendor: small.vendor
+        ))
+        XCTAssertFalse(DiskScanner.stableIdentityMatches(
+            large,
+            diskUUID: "",
+            mediaUUID: "",
+            serial: "12345678ACF2",
+            sizeBytes: large.sizeBytes,
+            model: otherModel.model,
+            vendor: otherModel.vendor
+        ))
+        XCTAssertTrue(DiskScanner.stableIdentityMatches(
+            large,
+            diskUUID: "",
+            mediaUUID: "",
+            serial: "12345678ACF2",
+            sizeBytes: large.sizeBytes,
+            model: large.model,
+            vendor: large.vendor
+        ))
+    }
+
+    private func placeholderStick(size: Int64, model: String, vendor: String) -> Disk {
+        Disk(
+            id: "disk5",
+            mediaName: model,
+            sizeBytes: size,
+            busProtocol: "USB",
+            isInternal: false,
+            isRemovable: true,
+            isEjectable: true,
+            isSolidState: true,
+            isBootDisk: false,
+            volumeNames: [],
+            category: .usb,
+            diskUUID: "",
+            mediaUUID: "",
+            serial: "12345678ACF2",
+            vendor: vendor,
+            model: model
+        )
+    }
+
     func testZeroPassRejectsCanceledOutputAndAcceptsFinishedOutput() {
         let canceled = "Proceed? (y/N) Forced zeroDisk canceled\n"
         let finished = """

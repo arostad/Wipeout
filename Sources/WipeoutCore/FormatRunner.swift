@@ -916,6 +916,9 @@ final class FormatRunner: ObservableObject {
             "WIPEOUT_DISK_UUID": disk.diskUUID,
             "WIPEOUT_MEDIA_UUID": disk.mediaUUID,
             "WIPEOUT_SERIAL": disk.serial,
+            "WIPEOUT_VENDOR": disk.vendor,
+            "WIPEOUT_MODEL": disk.model,
+            "WIPEOUT_WEAK": DiskScanner.isWeakSerial(disk.serial) && disk.diskUUID.isEmpty && disk.mediaUUID.isEmpty ? "1" : "0",
         ]
     }
 
@@ -954,6 +957,9 @@ final class FormatRunner: ObservableObject {
         EXPECT_DISK_UUID="${WIPEOUT_DISK_UUID:-}"
         EXPECT_MEDIA_UUID="${WIPEOUT_MEDIA_UUID:-}"
         EXPECT_SERIAL="${WIPEOUT_SERIAL:-}"
+        EXPECT_VENDOR="${WIPEOUT_VENDOR:-}"
+        EXPECT_MODEL="${WIPEOUT_MODEL:-}"
+        EXPECT_WEAK="${WIPEOUT_WEAK:-0}"
         MB=$(( SIZE / 1048576 ))
 
         step() { echo "@@STEP $*"; }
@@ -1035,6 +1041,15 @@ final class FormatRunner: ObservableObject {
             fi
           elif [ -n "$EXPECT_SERIAL" ] || [ -n "$serial" ]; then
             if [ -z "$EXPECT_SERIAL" ] || [ -z "$serial" ] || [ "$serial" != "$EXPECT_SERIAL" ]; then
+              err "Refused: ${NAME} is not the same device that was selected."
+              exit 21
+            fi
+          fi
+          if [ "$EXPECT_WEAK" = "1" ]; then
+            vendor=$(plist_raw "$info" VendorName)
+            if [ -z "$vendor" ]; then vendor=$(plist_raw "$info" "Vendor Name"); fi
+            if [ -z "$vendor" ]; then vendor=$(plist_raw "$info" "USB Vendor Name"); fi
+            if [ "$size" != "$SIZE" ] || [ "$media" != "$EXPECT_MODEL" ] || [ "$vendor" != "$EXPECT_VENDOR" ]; then
               err "Refused: ${NAME} is not the same device that was selected."
               exit 21
             fi
