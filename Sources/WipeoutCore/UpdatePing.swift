@@ -127,7 +127,7 @@ enum UpdateVersionFetch {
         defaults: UserDefaults,
         today: String,
         unixMilliseconds: Int64,
-        fetch: (URL) async throws -> String
+        fetch: @escaping @Sendable (URL) async throws -> String
     ) async -> (text: String?, error: String) {
         let counted = UpdatePing.isCountedCheck(
             savedDate: UpdatePing.savedCountedDate(defaults: defaults),
@@ -165,6 +165,38 @@ enum UpdateVersionFetch {
             lastError = error.localizedDescription
         }
         return (nil, lastError)
+    }
+}
+
+/// One in-flight version check. Later callers share that check instead of
+/// sending a second counted request on the same local day.
+actor UpdateCheckCoalescer {
+    static let shared = UpdateCheckCoalescer()
+    private var inFlight: Task<(text: String?, error: String), Never>?
+
+    func fetchLatest(
+        skipWorker: Bool,
+        defaults: UserDefaults,
+        today: String,
+        unixMilliseconds: Int64,
+        fetch: @escaping @Sendable (URL) async throws -> String
+    ) async -> (text: String?, error: String) {
+        if let inFlight {
+            return await inFlight.value
+        }
+        let task = Task {
+            await UpdateVersionFetch.fetchLatest(
+                skipWorker: skipWorker,
+                defaults: defaults,
+                today: today,
+                unixMilliseconds: unixMilliseconds,
+                fetch: fetch
+            )
+        }
+        inFlight = task
+        let result = await task.value
+        inFlight = nil
+        return result
     }
 }
 

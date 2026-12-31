@@ -234,7 +234,7 @@ enum UpdateChecker {
         let defaults = UserDefaults.standard
         let today = UpdatePing.localDateString()
         let unixMilliseconds = Int64(Date().timeIntervalSince1970 * 1_000)
-        let fetched = await UpdateVersionFetch.fetchLatest(
+        let fetched = await UpdateCheckCoalescer.shared.fetchLatest(
             skipWorker: skipUpdatePing,
             defaults: defaults,
             today: today,

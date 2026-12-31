@@ -19,7 +19,7 @@ final class UpdateStandardTests: XCTestCase {
     }
 
     func testFirstLocalDayCheckIsCountedAndLaterChecksSendCountZero() async throws {
-        var requested: [URL] = []
+        let requested = UpdateURLLog()
         let today = "2026-12-31"
 
         let first = await UpdateVersionFetch.fetchLatest(
@@ -28,14 +28,15 @@ final class UpdateStandardTests: XCTestCase {
             today: today,
             unixMilliseconds: 1_767_200_000_000
         ) { url in
-            requested.append(url)
+            await requested.add(url)
             return "0.4.21\n"
         }
         XCTAssertEqual(first.text, "0.4.21")
-        XCTAssertEqual(requested.count, 1)
-        XCTAssertEqual(requested[0].host, "wipeout-update-pings.dataspike.workers.dev")
-        XCTAssertEqual(query(requested[0], "t"), "1767200000000")
-        XCTAssertNil(query(requested[0], "count"))
+        var urls = await requested.urls
+        XCTAssertEqual(urls.count, 1)
+        XCTAssertEqual(urls[0].host, "wipeout-update-pings.dataspike.workers.dev")
+        XCTAssertEqual(query(urls[0], "t"), "1767200000000")
+        XCTAssertNil(query(urls[0], "count"))
         XCTAssertEqual(UpdatePing.savedCountedDate(defaults: defaults), today)
 
         let second = await UpdateVersionFetch.fetchLatest(
@@ -44,18 +45,19 @@ final class UpdateStandardTests: XCTestCase {
             today: today,
             unixMilliseconds: 1_767_200_000_100
         ) { url in
-            requested.append(url)
+            await requested.add(url)
             return "0.4.21\n"
         }
         XCTAssertEqual(second.text, "0.4.21")
-        XCTAssertEqual(requested.count, 2)
-        XCTAssertEqual(query(requested[1], "count"), "0")
+        urls = await requested.urls
+        XCTAssertEqual(urls.count, 2)
+        XCTAssertEqual(query(urls[1], "count"), "0")
         XCTAssertEqual(UpdatePing.savedCountedDate(defaults: defaults), today)
     }
 
     func testFailedCountedCheckDoesNotRecordTheDate() async {
         let today = "2026-12-31"
-        var requested: [URL] = []
+        let requested = UpdateURLLog()
 
         let result = await UpdateVersionFetch.fetchLatest(
             skipWorker: false,
@@ -63,7 +65,7 @@ final class UpdateStandardTests: XCTestCase {
             today: today,
             unixMilliseconds: 10
         ) { url in
-            requested.append(url)
+            await requested.add(url)
             if url.host == "wipeout-update-pings.dataspike.workers.dev" {
                 throw URLError(.cannotConnectToHost)
             }
@@ -72,11 +74,12 @@ final class UpdateStandardTests: XCTestCase {
 
         XCTAssertEqual(result.text, "0.4.22")
         XCTAssertNil(UpdatePing.savedCountedDate(defaults: defaults))
-        XCTAssertEqual(requested.map(\.host), [
+        let urls = await requested.urls
+        XCTAssertEqual(urls.map(\.host), [
             "wipeout-update-pings.dataspike.workers.dev",
             "github.com",
         ])
-        XCTAssertNil(query(requested[0], "count"))
+        XCTAssertNil(query(urls[0], "count"))
         XCTAssertTrue(UpdatePing.isCountedCheck(
             savedDate: UpdatePing.savedCountedDate(defaults: defaults),
             today: today
@@ -102,20 +105,56 @@ final class UpdateStandardTests: XCTestCase {
     }
 
     func testSkipUpdatePingNeverRequestsTheWorker() async {
-        var requested: [URL] = []
+        let requested = UpdateURLLog()
         let result = await UpdateVersionFetch.fetchLatest(
             skipWorker: true,
             defaults: defaults,
             today: "2026-12-31",
             unixMilliseconds: 11
         ) { url in
-            requested.append(url)
+            await requested.add(url)
             XCTAssertNotEqual(url.host, "wipeout-update-pings.dataspike.workers.dev")
             return "0.4.21\n"
         }
         XCTAssertEqual(result.text, "0.4.21")
-        XCTAssertEqual(requested.map(\.host), ["github.com"])
+        let urls = await requested.urls
+        XCTAssertEqual(urls.map(\.host), ["github.com"])
         XCTAssertNil(UpdatePing.savedCountedDate(defaults: defaults))
+    }
+
+    func testOverlappingFirstDayChecksShareOneCountedRequest() async {
+        let coalescer = UpdateCheckCoalescer()
+        let log = UpdateURLLog()
+        let today = "2026-12-31"
+
+        async let first = coalescer.fetchLatest(
+            skipWorker: false,
+            defaults: defaults,
+            today: today,
+            unixMilliseconds: 20
+        ) { url in
+            await log.add(url)
+            try await Task.sleep(nanoseconds: 80_000_000)
+            return "0.4.21\n"
+        }
+        async let second = coalescer.fetchLatest(
+            skipWorker: false,
+            defaults: defaults,
+            today: today,
+            unixMilliseconds: 21
+        ) { url in
+            await log.add(url)
+            return "0.4.21\n"
+        }
+
+        let results = await (first, second)
+        XCTAssertEqual(results.0.text, "0.4.21")
+        XCTAssertEqual(results.1.text, "0.4.21")
+        let urls = await log.urls
+        XCTAssertEqual(urls.count, 1)
+        XCTAssertEqual(urls[0].host, "wipeout-update-pings.dataspike.workers.dev")
+        XCTAssertNil(query(urls[0], "count"))
+        XCTAssertEqual(UpdatePing.savedCountedDate(defaults: defaults), today)
     }
 
     func testUserAgentIsWipeout() {
@@ -143,6 +182,11 @@ final class UpdateStandardTests: XCTestCase {
         defaults.set(false, forKey: UpdateLaunchPreference.key)
         UpdateLaunchPreference.applyUpgrade(defaults: defaults)
         XCTAssertFalse(UpdateLaunchPreference.isEnabled(defaults: defaults))
+    }
+
+    private actor UpdateURLLog {
+        var urls: [URL] = []
+        func add(_ url: URL) { urls.append(url) }
     }
 
     private func query(_ url: URL, _ name: String) -> String? {
