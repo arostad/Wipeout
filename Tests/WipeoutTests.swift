@@ -1118,4 +1118,151 @@ final class WipeoutTests: XCTestCase {
         let data = try XCTUnwrap(xml.data(using: .utf8))
         return try XCTUnwrap(DiskScanner.disk(from: data, ident: "disk8", volumes: [], bootWholes: []))
     }
+
+    func testVendorKeysUseTheLiveUSBRegistryNames() throws {
+        XCTAssertEqual(
+            DiskScanner.vendorFromInfo(["USB Vendor Name": "SanDisk"]),
+            "SanDisk"
+        )
+        XCTAssertEqual(
+            DiskScanner.vendorFromInfo(["kUSBVendorString": "SanDisk"]),
+            "SanDisk"
+        )
+        let strong = try XCTUnwrap(DiskScanner.disk(
+            from: try fixture("duplicate-strong-disk5-info.plist"),
+            ident: "disk5",
+            volumes: [],
+            bootWholes: []
+        ))
+        XCTAssertEqual(strong.vendor, "SanDisk")
+        let weak = try XCTUnwrap(DiskScanner.disk(
+            from: try fixture("duplicate-weak-disk6-info.plist"),
+            ident: "disk6",
+            volumes: [],
+            bootWholes: []
+        ))
+        XCTAssertEqual(weak.vendor, "SanDisk")
+    }
+
+    func testSameStrongSerialOnTwoDisksBlocksBoth() throws {
+        let disks = DiskScanner.scan(
+            listPlist: try fixture("duplicate-pair-list.plist"),
+            infoPlists: [
+                "disk5": try fixture("duplicate-strong-disk5-info.plist"),
+                "disk6": try fixture("duplicate-strong-disk6-info.plist"),
+            ],
+            bootMountPlists: []
+        )
+        XCTAssertEqual(disks.map(\.id), ["disk5", "disk6"])
+        XCTAssertTrue(disks.allSatisfy(\.isDuplicateIdentity))
+        XCTAssertTrue(disks.allSatisfy { !$0.canWipe })
+        XCTAssertTrue(disks.allSatisfy { $0.detailLine.contains(DiskScanner.duplicateIdentityMessage) })
+        XCTAssertEqual(
+            DiskScanner.verifyTarget(
+                disks[0],
+                infoData: try fixture("duplicate-strong-disk5-info.plist"),
+                bootWholes: [],
+                liveSerial: "USBSTICKSERIAL01"
+            ),
+            DiskScanner.duplicateIdentityMessage
+        )
+        XCTAssertEqual(
+            DiskScanner.duplicateIdentityRefusal(disks[0], among: disks),
+            DiskScanner.duplicateIdentityMessage
+        )
+    }
+
+    func testWeakSerialWithSameModelAndSizeBlocksBoth() throws {
+        let disks = DiskScanner.scan(
+            listPlist: try fixture("duplicate-pair-list.plist"),
+            infoPlists: [
+                "disk5": try fixture("duplicate-weak-disk5-info.plist"),
+                "disk6": try fixture("duplicate-weak-disk6-info.plist"),
+            ],
+            bootMountPlists: []
+        )
+        XCTAssertTrue(disks.allSatisfy(\.hasWeakIdentity))
+        XCTAssertTrue(disks.allSatisfy(\.isDuplicateIdentity))
+        XCTAssertTrue(disks.allSatisfy { !$0.canWipe })
+        XCTAssertEqual(
+            DiskScanner.duplicateIdentityRefusal(disks[1], among: disks),
+            DiskScanner.duplicateIdentityMessage
+        )
+    }
+
+    func testRemovingOneDuplicateLeavesTheOtherUsable() throws {
+        let pair = DiskScanner.scan(
+            listPlist: try fixture("duplicate-pair-list.plist"),
+            infoPlists: [
+                "disk5": try fixture("duplicate-strong-disk5-info.plist"),
+                "disk6": try fixture("duplicate-strong-disk6-info.plist"),
+            ],
+            bootMountPlists: []
+        )
+        XCTAssertTrue(pair.allSatisfy(\.isDuplicateIdentity))
+
+        let remainingList = """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+        <plist version="1.0">
+        <dict>
+            <key>AllDisksAndPartitions</key>
+            <array>
+                <dict>
+                    <key>DeviceIdentifier</key>
+                    <string>disk5</string>
+                    <key>Partitions</key>
+                    <array/>
+                </dict>
+            </array>
+            <key>WholeDisks</key>
+            <array>
+                <string>disk5</string>
+            </array>
+        </dict>
+        </plist>
+        """.data(using: .utf8)!
+        let remaining = DiskScanner.scan(
+            listPlist: remainingList,
+            infoPlists: ["disk5": try fixture("duplicate-strong-disk5-info.plist")],
+            bootMountPlists: []
+        )
+        XCTAssertEqual(remaining.map(\.id), ["disk5"])
+        XCTAssertFalse(remaining[0].isDuplicateIdentity)
+        XCTAssertTrue(remaining[0].canWipe)
+        XCTAssertFalse(remaining[0].detailLine.contains(DiskScanner.duplicateIdentityMessage))
+        XCTAssertNil(DiskScanner.duplicateIdentityRefusal(remaining[0], among: remaining))
+        XCTAssertNil(DiskScanner.verifyTarget(
+            remaining[0],
+            infoData: try fixture("duplicate-strong-disk5-info.plist"),
+            bootWholes: [],
+            liveSerial: "USBSTICKSERIAL01"
+        ))
+    }
+
+    func testDuplicateArrivingBeforeConfirmRefusesTheErase() throws {
+        let selected = try XCTUnwrap(DiskScanner.disk(
+            from: try fixture("duplicate-strong-disk5-info.plist"),
+            ident: "disk5",
+            volumes: [],
+            bootWholes: []
+        ))
+        XCTAssertFalse(selected.isDuplicateIdentity)
+        XCTAssertTrue(selected.canWipe)
+        XCTAssertFalse(EraseConfirmation.shouldRefuseDuplicate(selectedID: "disk5", disks: [selected]))
+
+        let afterArrival = DiskScanner.scan(
+            listPlist: try fixture("duplicate-pair-list.plist"),
+            infoPlists: [
+                "disk5": try fixture("duplicate-strong-disk5-info.plist"),
+                "disk6": try fixture("duplicate-strong-disk6-info.plist"),
+            ],
+            bootMountPlists: []
+        )
+        XCTAssertTrue(EraseConfirmation.shouldRefuseDuplicate(selectedID: "disk5", disks: afterArrival))
+        XCTAssertEqual(
+            DiskScanner.duplicateIdentityRefusal(selected, among: afterArrival),
+            DiskScanner.duplicateIdentityMessage
+        )
+    }
 }

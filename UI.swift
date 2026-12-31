@@ -477,6 +477,9 @@ struct ContentView: View {
         if !d.hasStableIdentity {
             return "\(d.devNode) has no stable identifier (disk UUID, media UUID, or hardware serial). Formatting is blocked."
         }
+        if d.isDuplicateIdentity {
+            return DiskScanner.duplicateIdentityMessage
+        }
         return "Idle. \(d.devNode) is selected. Choose a format, then click Erase & Format."
     }
 
@@ -523,6 +526,10 @@ struct ContentView: View {
                             .foregroundColor(.wipeoutWarning)
                     } else if !d.hasStableIdentity {
                         Text("This disk has no stable identifier (disk UUID, media UUID, or hardware serial). Formatting is blocked.")
+                            .font(.caption).bold()
+                            .foregroundColor(.wipeoutError)
+                    } else if d.isDuplicateIdentity {
+                        Text(DiskScanner.duplicateIdentityMessage)
                             .font(.caption).bold()
                             .foregroundColor(.wipeoutError)
                     }
@@ -963,6 +970,10 @@ struct ContentView: View {
         }
         if let current = visible.first(where: { $0.id == selectedID }),
            current.identityKey == selectedIdentity {
+            if confirming && current.isDuplicateIdentity {
+                confirming = false
+                runner.appendLocal(DiskScanner.duplicateIdentityMessage)
+            }
             return
         }
         selectedID = ""
@@ -977,6 +988,12 @@ struct ContentView: View {
         guard let d = selected else {
             confirming = false
             runner.appendLocal(EraseConfirmation.driveChangedMessage)
+            return
+        }
+        if EraseConfirmation.shouldRefuseDuplicate(selectedID: d.id, disks: disks)
+            || DiskScanner.duplicateIdentityRefusal(d, among: disks) != nil {
+            confirming = false
+            runner.appendLocal(DiskScanner.duplicateIdentityMessage)
             return
         }
         runner.start(disk: d, fs: fs, volumeName: volumeName, dryRun: dryRun, deepWipe: deepWipe,

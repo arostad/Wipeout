@@ -396,6 +396,10 @@ final class FormatRunner: ObservableObject {
             emit(.error, "Refused: \(disk.devNode) has no stable identifier (disk UUID, media UUID, or hardware serial).")
             return
         }
+        if disk.isDuplicateIdentity || DiskScanner.duplicateIdentityRefusal(disk, among: DiskScanner.scan()) != nil {
+            emit(.error, DiskScanner.duplicateIdentityMessage)
+            return
+        }
         if let reason = DiskScanner.verifyTarget(disk) {
             emit(.error, "Refused: \(reason)")
             return
@@ -1051,9 +1055,8 @@ final class FormatRunner: ObservableObject {
             fi
           fi
           if [ "$EXPECT_WEAK" = "1" ]; then
-            vendor=$(plist_raw "$info" VendorName)
-            if [ -z "$vendor" ]; then vendor=$(plist_raw "$info" "Vendor Name"); fi
-            if [ -z "$vendor" ]; then vendor=$(plist_raw "$info" "USB Vendor Name"); fi
+            vendor=$(plist_raw "$info" "USB Vendor Name")
+            if [ -z "$vendor" ]; then vendor=$(plist_raw "$info" kUSBVendorString); fi
             if [ "$size" != "$SIZE" ] || [ "$media" != "$EXPECT_MODEL" ] || [ "$vendor" != "$EXPECT_VENDOR" ]; then
               err "Refused: ${NAME} is not the same device that was selected."
               exit 21

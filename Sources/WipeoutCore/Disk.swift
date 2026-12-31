@@ -76,6 +76,8 @@ struct Disk: Identifiable, Hashable {
     let vendor: String
     /// Model string used with a weak serial. Falls back to the media name.
     let model: String
+    /// True when another connected disk shares this disk's stable ID.
+    let isDuplicateIdentity: Bool
 
     init(
         id: String,
@@ -93,7 +95,8 @@ struct Disk: Identifiable, Hashable {
         mediaUUID: String,
         serial: String,
         vendor: String = "",
-        model: String = ""
+        model: String = "",
+        isDuplicateIdentity: Bool = false
     ) {
         self.id = id
         self.mediaName = mediaName
@@ -111,6 +114,7 @@ struct Disk: Identifiable, Hashable {
         self.serial = serial
         self.vendor = vendor
         self.model = model.isEmpty ? mediaName : model
+        self.isDuplicateIdentity = isDuplicateIdentity
     }
 
     /// Stable identity captured at scan time: UUIDs, serial, size, and media name.
@@ -131,6 +135,11 @@ struct Disk: Identifiable, Hashable {
             return sizeBytes > 0 && !model.isEmpty
         }
         return true
+    }
+
+    /// Placeholder serial and no disk or media UUID.
+    var hasWeakIdentity: Bool {
+        diskUUID.isEmpty && mediaUUID.isEmpty && DiskScanner.isWeakSerial(serial) && DiskScanner.isUsableSerial(serial)
     }
 
     /// Human-readable stable identifier for the confirmation alert.
@@ -162,7 +171,7 @@ struct Disk: Identifiable, Hashable {
     /// removable, and ejectable media (built-in SD reader) stay allowed.
     var isInternalFixed: Bool { isInternal && !isDefaultEligibleMedia }
 
-    var canWipe: Bool { !isBootDisk && !isInternalFixed && hasStableIdentity }
+    var canWipe: Bool { !isBootDisk && !isInternalFixed && hasStableIdentity && !isDuplicateIdentity }
 
     var devNode: String { "/dev/\(id)" }
     var rawDevNode: String { "/dev/r\(id)" }
@@ -189,9 +198,13 @@ struct Disk: Identifiable, Hashable {
     }
 
     var detailLine: String {
-        "\(devNode)  |  \(busProtocol)  |  \(isInternal ? "internal" : "external")"
+        let base = "\(devNode)  |  \(busProtocol)  |  \(isInternal ? "internal" : "external")"
             + "  |  \(isRemovable ? "removable" : "fixed")"
             + "  |  \(isSolidState ? "solid-state" : "rotational/unknown")"
+        if isDuplicateIdentity {
+            return base + "  |  " + DiskScanner.duplicateIdentityMessage
+        }
+        return base
     }
 }
 
@@ -214,8 +227,10 @@ enum DiskScanner {
             let r = shell("/usr/sbin/diskutil", ["info", "-plist", mount])
             if r.status == 0 { bootPlists.append(r.out) }
         }
-        return scan(listPlist: listed.out, infoPlists: infoByIdent, bootMountPlists: bootPlists, allDisksPlist: listedAll.out)
-            .map(diskWithLiveSerial)
+        return markingDuplicateIdentities(
+            scan(listPlist: listed.out, infoPlists: infoByIdent, bootMountPlists: bootPlists, allDisksPlist: listedAll.out)
+                .map(diskWithLiveIdentity)
+        )
     }
 
     /// Parse recorded `diskutil` plists. Used by the live scanner and by tests.
@@ -249,9 +264,53 @@ enum DiskScanner {
             result.append(disk)
         }
 
-        return result.sorted {
+        return markingDuplicateIdentities(result.sorted {
             if $0.category != $1.category { return $0.category < $1.category }
             return numericSuffix($0.id) < numericSuffix($1.id)
+        })
+    }
+
+    static let duplicateIdentityMessage =
+        "Two identical drives are connected with the same serial number. Unplug one, then click Rescan."
+
+    /// Same stable ID, or the same weak serial with the same model and size and no unique UUID.
+    static func disksShareStableID(_ a: Disk, _ b: Disk) -> Bool {
+        guard a.id != b.id else { return false }
+        if !a.diskUUID.isEmpty && a.diskUUID == b.diskUUID { return true }
+        if !a.mediaUUID.isEmpty && a.mediaUUID == b.mediaUUID { return true }
+        let serialA = usableSerial(a.serial)
+        let serialB = usableSerial(b.serial)
+        guard !serialA.isEmpty, serialA == serialB else { return false }
+        if isWeakSerial(serialA) || isWeakSerial(serialB) {
+            guard a.hasWeakIdentity, b.hasWeakIdentity else { return false }
+            return a.sizeBytes == b.sizeBytes && a.model == b.model
+        }
+        return true
+    }
+
+    static func markingDuplicateIdentities(_ disks: [Disk]) -> [Disk] {
+        disks.map { disk in
+            let duplicate = disks.contains { disksShareStableID(disk, $0) }
+            if disk.isDuplicateIdentity == duplicate { return disk }
+            return Disk(
+                id: disk.id,
+                mediaName: disk.mediaName,
+                sizeBytes: disk.sizeBytes,
+                busProtocol: disk.busProtocol,
+                isInternal: disk.isInternal,
+                isRemovable: disk.isRemovable,
+                isEjectable: disk.isEjectable,
+                isSolidState: disk.isSolidState,
+                isBootDisk: disk.isBootDisk,
+                volumeNames: disk.volumeNames,
+                category: disk.category,
+                diskUUID: disk.diskUUID,
+                mediaUUID: disk.mediaUUID,
+                serial: disk.serial,
+                vendor: disk.vendor,
+                model: disk.model,
+                isDuplicateIdentity: duplicate
+            )
         }
     }
 
@@ -466,9 +525,19 @@ enum DiskScanner {
     }
 
     static func diskWithLiveSerial(_ disk: Disk) -> Disk {
-        if isUsableSerial(disk.serial) { return disk }
-        let live = hardwareSerial(bsdName: disk.id)
-        if live.isEmpty { return disk }
+        diskWithLiveIdentity(disk)
+    }
+
+    static func diskWithLiveIdentity(_ disk: Disk) -> Disk {
+        var serial = disk.serial
+        var vendor = disk.vendor
+        if !isUsableSerial(serial) {
+            serial = hardwareSerial(bsdName: disk.id)
+        }
+        if vendor.isEmpty {
+            vendor = hardwareVendor(bsdName: disk.id)
+        }
+        if serial == disk.serial && vendor == disk.vendor { return disk }
         return Disk(id: disk.id,
                     mediaName: disk.mediaName,
                     sizeBytes: disk.sizeBytes,
@@ -482,18 +551,45 @@ enum DiskScanner {
                     category: disk.category,
                     diskUUID: disk.diskUUID,
                     mediaUUID: disk.mediaUUID,
-                    serial: live,
-                    vendor: disk.vendor,
-                    model: disk.model)
+                    serial: serial,
+                    vendor: vendor,
+                    model: disk.model,
+                    isDuplicateIdentity: disk.isDuplicateIdentity)
     }
 
+    /// diskutil info on the attached disks publishes no vendor key. The USB
+    /// headers and the live IORegistry publish `USB Vendor Name`
+    /// (`kUSBVendorString`) and `kUSBVendorString`.
     static func vendorFromInfo(_ d: [String: Any]) -> String {
-        let keys = ["VendorName", "Vendor Name", "USB Vendor Name", "DeviceVendor"]
+        let keys = ["USB Vendor Name", "kUSBVendorString"]
         for key in keys {
             if let value = d[key] as? String {
                 let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
                 if !trimmed.isEmpty { return trimmed }
             }
+        }
+        return ""
+    }
+
+    static func hardwareVendor(bsdName: String) -> String {
+        guard let matching = IOBSDNameMatching(kIOMainPortDefault, 0, bsdName) else { return "" }
+        var service = IOServiceGetMatchingService(kIOMainPortDefault, matching)
+        while service != 0 {
+            for key in ["USB Vendor Name", "kUSBVendorString"] {
+                if let cf = IORegistryEntryCreateCFProperty(service, key as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue(),
+                   let value = cf as? String {
+                    let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !trimmed.isEmpty {
+                        IOObjectRelease(service)
+                        return trimmed
+                    }
+                }
+            }
+            var parent: io_registry_entry_t = 0
+            let kr = IORegistryEntryGetParentEntry(service, kIOServicePlane, &parent)
+            IOObjectRelease(service)
+            if kr != KERN_SUCCESS { break }
+            service = parent
         }
         return ""
     }
@@ -676,7 +772,21 @@ enum DiskScanner {
         if liveSerial.isEmpty {
             liveSerial = hardwareSerial(bsdName: disk.id)
         }
+        if let duplicate = duplicateIdentityRefusal(disk, among: scan()) {
+            return duplicate
+        }
         return verifyTarget(disk, infoData: infoData, bootWholes: bootWholeDisks(), liveSerial: liveSerial)
+    }
+
+    static func duplicateIdentityRefusal(_ disk: Disk, among disks: [Disk]) -> String? {
+        let marked = markingDuplicateIdentities(disks)
+        if marked.contains(where: { $0.id == disk.id && $0.isDuplicateIdentity }) {
+            return duplicateIdentityMessage
+        }
+        if marked.contains(where: { disksShareStableID(disk, $0) }) {
+            return duplicateIdentityMessage
+        }
+        return nil
     }
 
     /// Empty or missing identifiers never count as a match. When both sides
@@ -757,7 +867,10 @@ enum DiskScanner {
         if !disk.hasStableIdentity || (diskUUID.isEmpty && mediaUUID.isEmpty && serial.isEmpty) {
             return "\(disk.devNode) has no stable identifier (disk UUID, media UUID, or hardware serial)."
         }
-        let liveVendor = vendorFromInfo(d)
+        var liveVendor = vendorFromInfo(d)
+        if liveVendor.isEmpty {
+            liveVendor = hardwareVendor(bsdName: disk.id)
+        }
         if !stableIdentityMatches(
             disk,
             diskUUID: diskUUID,
@@ -774,6 +887,9 @@ enum DiskScanner {
         }
         if media != disk.mediaName {
             return "\(disk.devNode) media name changed since it was selected."
+        }
+        if disk.isDuplicateIdentity {
+            return duplicateIdentityMessage
         }
         if bootWholes.contains(disk.id) {
             return "\(disk.devNode) backs the running system."
@@ -835,6 +951,11 @@ enum EraseConfirmation {
     /// The open confirm dialog is stale once the selected disk is gone.
     static func shouldDismiss(selectedID: String, disks: [Disk]) -> Bool {
         selectedID.isEmpty || !disks.contains(where: { $0.id == selectedID })
+    }
+
+    /// A matching drive that appears while the confirm dialog is open refuses the erase.
+    static func shouldRefuseDuplicate(selectedID: String, disks: [Disk]) -> Bool {
+        disks.contains(where: { $0.id == selectedID && $0.isDuplicateIdentity })
     }
 }
 
