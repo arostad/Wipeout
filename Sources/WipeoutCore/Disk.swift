@@ -453,13 +453,20 @@ enum DiskScanner {
     /// Pure CID / hardware-serial choice over a recorded registry walk.
     /// Nodes are ordered from the BSD media node toward the root.
     static func serialFromRegistryNodes(_ nodes: [RegistrySerialNode]) -> String {
-        if let card = nodes.first(where: { $0.hasCardCharacteristics }) {
-            return usableSerial(card.serial)
+        if nodes.contains(where: { $0.hasCardCharacteristics }) {
+            return cidSerialFromRegistryNodes(nodes)
         }
         for node in nodes where isUsableSerial(node.serial) {
             return node.serial
         }
         return ""
+    }
+
+    /// SD CID serial only. Empty when the card node is missing, or when that
+    /// node has no usable serial. Ancestor serials are ignored.
+    static func cidSerialFromRegistryNodes(_ nodes: [RegistrySerialNode]) -> String {
+        guard let card = nodes.first(where: { $0.hasCardCharacteristics }) else { return "" }
+        return usableSerial(card.serial)
     }
 
     /// Empty and all-zero serials are not identifiers. A blank CID must not

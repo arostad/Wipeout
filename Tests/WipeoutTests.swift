@@ -702,4 +702,218 @@ final class WipeoutTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: envURL.path))
         XCTAssertFalse(FileManager.default.fileExists(atPath: helperURL.path))
     }
+
+    func testEligibilityFlagsIndependently() throws {
+        let sdOnly = try parsedDisk(protocolName: "Secure Digital", removable: false, ejectable: false)
+        XCTAssertTrue(sdOnly.isDefaultEligibleMedia)
+        XCTAssertTrue(sdOnly.isVisibleByDefault)
+        XCTAssertFalse(sdOnly.isInternalFixed)
+        XCTAssertTrue(sdOnly.canWipe)
+
+        let removableOnly = try parsedDisk(protocolName: "PCI-Express", removable: true, ejectable: false)
+        XCTAssertTrue(removableOnly.isDefaultEligibleMedia)
+        XCTAssertTrue(removableOnly.isVisibleByDefault)
+        XCTAssertFalse(removableOnly.isInternalFixed)
+        XCTAssertTrue(removableOnly.canWipe)
+
+        let ejectableOnly = try parsedDisk(protocolName: "PCI-Express", removable: false, ejectable: true)
+        XCTAssertTrue(ejectableOnly.isDefaultEligibleMedia)
+        XCTAssertTrue(ejectableOnly.isVisibleByDefault)
+        XCTAssertFalse(ejectableOnly.isInternalFixed)
+        XCTAssertTrue(ejectableOnly.canWipe)
+
+        let none = try parsedDisk(protocolName: "PCI-Express", removable: false, ejectable: false)
+        XCTAssertFalse(none.isDefaultEligibleMedia)
+        XCTAssertFalse(none.isVisibleByDefault)
+        XCTAssertTrue(none.isInternalFixed)
+        XCTAssertFalse(none.canWipe)
+    }
+
+    func testBootableSDCardStaysBlockedAndLabeledSystemDisk() throws {
+        let disks = DiskScanner.scan(
+            listPlist: try fixture("builtin-sd-list.plist"),
+            infoPlists: [
+                "disk4": try fixture("builtin-sd-reader-disk4-info.plist"),
+                "disk7": try fixture("internal-fixed-disk7-info.plist"),
+            ],
+            bootMountPlists: [try fixture("boot-sd-root-info.plist")]
+        )
+        let sd = try XCTUnwrap(disks.first(where: { $0.id == "disk4" }))
+        XCTAssertTrue(sd.isInternal)
+        XCTAssertTrue(sd.isBootDisk)
+        XCTAssertTrue(sd.isVisibleByDefault)
+        XCTAssertFalse(sd.canWipe)
+        XCTAssertTrue(sd.menuLabel.hasPrefix(Disk.systemDiskLabel), sd.menuLabel)
+        XCTAssertTrue(sd.menuLabel.hasPrefix("** SYSTEM DISK **"), sd.menuLabel)
+        XCTAssertEqual(
+            DiskScanner.verifyTarget(
+                sd,
+                infoData: try fixture("builtin-sd-reader-disk4-info.plist"),
+                bootWholes: ["disk4"]
+            ),
+            sd.hasStableIdentity
+                ? "/dev/disk4 backs the running system."
+                : "/dev/disk4 has no stable identifier (disk UUID, media UUID, or hardware serial)."
+        )
+
+        let identified = Disk(
+            id: sd.id,
+            mediaName: sd.mediaName,
+            sizeBytes: sd.sizeBytes,
+            busProtocol: sd.busProtocol,
+            isInternal: sd.isInternal,
+            isRemovable: sd.isRemovable,
+            isEjectable: sd.isEjectable,
+            isSolidState: sd.isSolidState,
+            isBootDisk: true,
+            volumeNames: sd.volumeNames,
+            category: sd.category,
+            diskUUID: sd.diskUUID,
+            mediaUUID: sd.mediaUUID,
+            serial: "926"
+        )
+        XCTAssertFalse(identified.canWipe)
+        XCTAssertTrue(identified.menuLabel.hasPrefix("** SYSTEM DISK **"), identified.menuLabel)
+        XCTAssertEqual(
+            DiskScanner.verifyTarget(
+                identified,
+                infoData: try fixture("builtin-sd-reader-disk4-info.plist"),
+                bootWholes: ["disk4"],
+                liveSerial: "926"
+            ),
+            "/dev/disk4 backs the running system."
+        )
+    }
+
+    func testMockedCIDLookupUsesOnlyTheCardNode() {
+        let onCard = DiskScanner.cidSerialFromRegistryNodes([
+            .init(hasCardCharacteristics: false, serial: ""),
+            .init(hasCardCharacteristics: true, serial: "926"),
+            .init(hasCardCharacteristics: false, serial: "READER-SERIAL"),
+        ])
+        XCTAssertEqual(onCard, "926")
+
+        let ancestorOnly = DiskScanner.cidSerialFromRegistryNodes([
+            .init(hasCardCharacteristics: false, serial: ""),
+            .init(hasCardCharacteristics: true, serial: ""),
+            .init(hasCardCharacteristics: false, serial: "READER-SERIAL"),
+        ])
+        XCTAssertEqual(ancestorOnly, "")
+        XCTAssertEqual(
+            DiskScanner.serialFromRegistryNodes([
+                .init(hasCardCharacteristics: false, serial: ""),
+                .init(hasCardCharacteristics: true, serial: ""),
+                .init(hasCardCharacteristics: false, serial: "READER-SERIAL"),
+            ]),
+            ""
+        )
+
+        let allZero = DiskScanner.cidSerialFromRegistryNodes([
+            .init(hasCardCharacteristics: true, serial: "0"),
+            .init(hasCardCharacteristics: false, serial: "READER-SERIAL"),
+        ])
+        XCTAssertEqual(allZero, "")
+        XCTAssertEqual(
+            DiskScanner.cidSerialFromRegistryNodes([
+                .init(hasCardCharacteristics: true, serial: "0000"),
+            ]),
+            ""
+        )
+        XCTAssertFalse(DiskScanner.isUsableSerial(""))
+        XCTAssertFalse(DiskScanner.isUsableSerial("0"))
+        XCTAssertFalse(DiskScanner.isUsableSerial("0000"))
+
+        let missing = DiskScanner.cidSerialFromRegistryNodes([
+            .init(hasCardCharacteristics: false, serial: ""),
+            .init(hasCardCharacteristics: false, serial: "READER-SERIAL"),
+        ])
+        XCTAssertEqual(missing, "")
+
+        let zeroCard = Disk(
+            id: "disk4",
+            mediaName: "Built In SDXC Reader",
+            sizeBytes: 1_990_000_000,
+            busProtocol: "Secure Digital",
+            isInternal: true,
+            isRemovable: true,
+            isEjectable: true,
+            isSolidState: false,
+            isBootDisk: false,
+            volumeNames: ["UNTITLED"],
+            category: .sdCard,
+            diskUUID: "",
+            mediaUUID: "",
+            serial: "0"
+        )
+        XCTAssertFalse(zeroCard.hasStableIdentity)
+        XCTAssertFalse(zeroCard.canWipe)
+    }
+
+    func testPostFormatRefreshRetriesUntilVolumeNameAppears() throws {
+        let before = DiskScanner.scan(
+            listPlist: try fixture("datatraveler-before-list.plist"),
+            infoPlists: [
+                "disk5": try fixture("datatraveler-disk5-info.plist"),
+                "disk4": try fixture("usb-disk4-info.plist"),
+            ],
+            bootMountPlists: []
+        )
+        let after = DiskScanner.scan(
+            listPlist: try fixture("datatraveler-after-list.plist"),
+            infoPlists: [
+                "disk5": try fixture("datatraveler-disk5-info.plist"),
+                "disk4": try fixture("usb-disk4-info.plist"),
+            ],
+            bootMountPlists: []
+        )
+        let formatted = try XCTUnwrap(before.first(where: { $0.id == "disk5" }))
+        XCTAssertFalse(DiskScanner.postFormatVolumeLabelReady(formattedID: "disk5", disks: before))
+        XCTAssertTrue(DiskScanner.postFormatVolumeLabelReady(formattedID: "disk5", disks: after))
+        XCTAssertFalse(DiskScanner.postFormatRetryDelays.isEmpty)
+        XCTAssertLessThanOrEqual(DiskScanner.postFormatRetryDelays.reduce(0, +), 2)
+
+        let kept = DiskScanner.postFormatScanToKeep(formattedID: "disk5", attempts: [before, after])
+        let refreshed = try XCTUnwrap(kept.first(where: { $0.id == "disk5" }))
+        XCTAssertEqual(refreshed.volumeNames, ["USB"])
+        XCTAssertTrue(refreshed.menuLabel.contains("[USB]"), refreshed.menuLabel)
+
+        let selection = DiskScanner.selectionAfterSuccessfulFormat(
+            formatted: formatted,
+            disks: kept,
+            showInternal: false
+        )
+        XCTAssertEqual(selection.selectedID, "disk5")
+        XCTAssertEqual(selection.selectedIdentity, refreshed.identityKey)
+        XCTAssertFalse(selection.clearedBecauseChanged)
+
+        let exhausted = DiskScanner.postFormatScanToKeep(formattedID: "disk5", attempts: [before, before])
+        XCTAssertFalse(DiskScanner.postFormatVolumeLabelReady(formattedID: "disk5", disks: exhausted))
+        let stillSelected = DiskScanner.selectionAfterSuccessfulFormat(
+            formatted: formatted,
+            disks: exhausted,
+            showInternal: false
+        )
+        XCTAssertEqual(stillSelected.selectedID, "disk5")
+    }
+
+    private func parsedDisk(protocolName: String, removable: Bool, ejectable: Bool) throws -> Disk {
+        let xml = """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+        <plist version="1.0">
+        <dict>
+            <key>BusProtocol</key><string>\(protocolName)</string>
+            <key>Internal</key><true/>
+            <key>RemovableMedia</key><\(removable ? "true" : "false")/>
+            <key>Ejectable</key><\(ejectable ? "true" : "false")/>
+            <key>MediaName</key><string>Eligibility Media</string>
+            <key>DiskUUID</key><string>AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE</string>
+            <key>Size</key><integer>8000000000</integer>
+            <key>VirtualOrPhysical</key><string>Physical</string>
+        </dict>
+        </plist>
+        """
+        let data = try XCTUnwrap(xml.data(using: .utf8))
+        return try XCTUnwrap(DiskScanner.disk(from: data, ident: "disk8", volumes: [], bootWholes: []))
+    }
 }
