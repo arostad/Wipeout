@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>BusProtocol</key>
+	<string>USB</string>
+	<key>DeviceIdentifier</key>
+	<string>disk5</string>
+	<key>Ejectable</key>
+	<true/>
+	<key>Internal</key>
+	<false/>
+	<key>MediaName</key>
+	<string>DataTraveler 2.0</string>
+	<key>RemovableMedia</key>
+	<true/>
+	<key>SerialNumber</key>
+	<string>DT20SERIAL01</string>
+	<key>Size</key>
+	<integer>7760000000</integer>
+	<key>SolidState</key>
+	<true/>
+	<key>VirtualOrPhysical</key>
+	<string>Physical</string>
+</dict>
+</plist>

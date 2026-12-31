@@ -7,7 +7,7 @@ set -euo pipefail
 cd "$(dirname "$0")"
 
 # ==============================================================
-VERSION="0.4.20"     # <-- BUMP THIS each change
+VERSION="0.4.21"     # <-- BUMP THIS each change
 #   patch +1  small change or fix
 #   minor +1  new feature, reset patch to 10
 # ==============================================================
@@ -36,7 +36,7 @@ enum BuildInfo {
 }
 VERSRC
 
-SOURCES=(Sources/WipeoutCore/Disk.swift Sources/WipeoutCore/FormatRunner.swift UpdateChecker.swift UI.swift Version.swift)
+SOURCES=(Sources/WipeoutCore/Disk.swift Sources/WipeoutCore/FormatRunner.swift Sources/WipeoutCore/UpdatePing.swift UpdateChecker.swift UI.swift Version.swift)
 for f in "${SOURCES[@]}"; do
   [ -f "$f" ] || { echo "missing source: $f"; exit 1; }
 done

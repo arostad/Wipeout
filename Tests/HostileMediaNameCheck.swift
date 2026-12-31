@@ -13,6 +13,7 @@ enum HostileMediaNameCheck {
             busProtocol: "USB",
             isInternal: false,
             isRemovable: true,
+            isEjectable: true,
             isSolidState: true,
             isBootDisk: false,
             volumeNames: ["UNTITLED"],

@@ -328,8 +328,8 @@ final class FormatRunner: ObservableObject {
         "~/Library/Application Support/Wipeout/Shell.efi"
     }
 
-    /// Copy the serial helper next to the staged script so the elevated re-check
-    /// can read the same IORegistry serial as the app.
+    /// Copy the identity helper next to the staged script so the elevated re-check
+    /// can read the same IORegistry serial and vendor as the app.
     static func stageSerialHelper(beside scriptURL: URL) -> URL? {
         let candidates = [
             Bundle.main.bundleURL.appendingPathComponent("Contents/MacOS/wipeout-id"),
@@ -396,6 +396,20 @@ final class FormatRunner: ObservableObject {
             emit(.error, "Refused: \(disk.devNode) has no stable identifier (disk UUID, media UUID, or hardware serial).")
             return
         }
+        if disk.isDuplicateIdentity {
+            emit(.error, DiskScanner.duplicateIdentityMessage)
+            return
+        }
+        switch DiskScanner.liveDiskListingResult() {
+        case .failed(let message):
+            emit(.error, message)
+            return
+        case .disks(let disks):
+            if DiskScanner.duplicateIdentityRefusal(disk, among: disks) != nil {
+                emit(.error, DiskScanner.duplicateIdentityMessage)
+                return
+            }
+        }
         if let reason = DiskScanner.verifyTarget(disk) {
             emit(.error, "Refused: \(reason)")
             return
@@ -458,36 +472,215 @@ final class FormatRunner: ObservableObject {
                   key: settingsKey, scriptURL: scriptURL, envURL: envURL, helperURL: helperURL,
                   environment: environment, elevated: false, attemptStartOffset: 0)
         startTail()
+        if dryRun {
+            emit(.info, "Dry run: nothing will be written, and no password is requested.")
+        } else {
+            emit(.info, "This format runs as you. External drives do not need an administrator password or Full Disk Access. A password is requested only if macOS refuses a diskutil step for lack of permission, or if diskutil reports it couldn't open the device.")
+        }
         runAttempt()
     }
 
+    /// Total time spent retrying an eject before giving up.
+    static let ejectRetryBudget: TimeInterval = 4
+
+    enum EjectResolution: Equatable {
+        case ejected
+        case failed(String)
+    }
+
+    /// A successful eject, or a disk that vanished mid-eject, counts as ejected.
+    /// A disk that is still present is a failure, and the blocking process is named when known.
+    static func ejectResolution(exitOK: Bool, diskPresent: Bool, blocker: String?) -> EjectResolution {
+        if exitOK || !diskPresent { return .ejected }
+        if let blocker, !blocker.isEmpty {
+            return .failed("\(blocker) is using the drive. Quit it, then click Eject again or use Finder.")
+        }
+        return .failed("Quit any app using the drive, then click Eject again or use Finder.")
+    }
+
+    /// First process named by `lsof` on the mount point, if any.
+    static func blockerName(fromLsof output: String) -> String? {
+        for line in output.split(separator: "\n") {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if trimmed.isEmpty || trimmed.hasPrefix("COMMAND") { continue }
+            let command = trimmed.split(whereSeparator: { $0.isWhitespace }).first.map(String.init) ?? ""
+            if !command.isEmpty { return command }
+        }
+        return nil
+    }
+
+    /// The disk is gone only when its /dev node no longer exists.
+    /// A failed `diskutil info` is not treated as ejected.
+    static func diskDevicePresent(_ bsdName: String) -> Bool {
+        FileManager.default.fileExists(atPath: "/dev/\(bsdName)")
+    }
+
+    /// Mount points currently published for this whole disk, its partitions,
+    /// and any APFS container synthesized from those partitions.
+    /// Pre-format volume names are not used.
+    static func currentMountPoints(
+        wholeDisk: String,
+        listPlist: Data,
+        mountPointFor: (String) -> String?
+    ) -> [String] {
+        var idents = [wholeDisk]
+        var listedMounts: [String: String] = [:]
+        if let root = plist(listPlist),
+           let disks = root["AllDisksAndPartitions"] as? [[String: Any]] {
+            var stores: Set<String> = [wholeDisk]
+            for disk in disks where (disk["DeviceIdentifier"] as? String) == wholeDisk {
+                if let mount = disk["MountPoint"] as? String, !mount.isEmpty {
+                    listedMounts[wholeDisk] = mount
+                }
+                for part in disk["Partitions"] as? [[String: Any]] ?? [] {
+                    if let ident = part["DeviceIdentifier"] as? String, !idents.contains(ident) {
+                        idents.append(ident)
+                        stores.insert(ident)
+                    }
+                    if let ident = part["DeviceIdentifier"] as? String,
+                       let mount = part["MountPoint"] as? String, !mount.isEmpty {
+                        listedMounts[ident] = mount
+                    }
+                }
+            }
+            for disk in disks {
+                let physicalStores = disk["APFSPhysicalStores"] as? [[String: Any]] ?? []
+                let belongs = physicalStores.contains { store in
+                    let dev = (store["DeviceIdentifier"] as? String)
+                        ?? (store["APFSPhysicalStore"] as? String)
+                        ?? ""
+                    return stores.contains(dev) || wholeDiskIdentifier(dev) == wholeDisk
+                }
+                guard belongs else { continue }
+                if let ident = disk["DeviceIdentifier"] as? String, !idents.contains(ident) {
+                    idents.append(ident)
+                }
+                for volume in disk["APFSVolumes"] as? [[String: Any]] ?? [] {
+                    if let ident = volume["DeviceIdentifier"] as? String, !idents.contains(ident) {
+                        idents.append(ident)
+                    }
+                    if let ident = volume["DeviceIdentifier"] as? String,
+                       let mount = volume["MountPoint"] as? String, !mount.isEmpty {
+                        listedMounts[ident] = mount
+                    }
+                }
+            }
+        }
+        var mounts: [String] = []
+        for ident in idents {
+            let mount = mountPointFor(ident) ?? listedMounts[ident]
+            if let mount, !mount.isEmpty, !mounts.contains(mount) {
+                mounts.append(mount)
+            }
+        }
+        return mounts
+    }
+
+    private static func wholeDiskIdentifier(_ ident: String) -> String {
+        var name = ident
+        if name.hasPrefix("/dev/") { name.removeFirst(5) }
+        if name.hasPrefix("r") { name.removeFirst() }
+        if let range = name.range(of: #"s[0-9].*$"#, options: .regularExpression) {
+            name.removeSubrange(range)
+        }
+        return name
+    }
+
     /// Eject the drive that was just formatted. Runs as the logged-in user.
+    /// Retries are bounded to a few seconds. If the disk disappears, that is
+    /// reported as ejected even when diskutil returned an error.
     func eject(_ disk: Disk, completion: @escaping () -> Void) {
         guard !isRunning else { return }
         isRunning = true
         let name = disk.id
         emit(.step, "Ejecting \(name)…")
         DispatchQueue.global(qos: .userInitiated).async {
-            let r = shell("/usr/sbin/diskutil", ["eject", disk.devNode])
-            let out = String(data: r.out, encoding: .utf8) ?? ""
-            DispatchQueue.main.async {
-                for l in (out + r.err).split(separator: "\n") { self.emit(.detail, String(l)) }
+            let deadline = Date().addingTimeInterval(FormatRunner.ejectRetryBudget)
+            var lines: [String] = []
+            var exitOK = false
+            while Date() < deadline {
+                if !FormatRunner.diskDevicePresent(name) {
+                    exitOK = false
+                    break
+                }
+                let remaining = max(0.2, deadline.timeIntervalSinceNow)
+                let r = FormatRunner.shellWithTimeout("/usr/sbin/diskutil", ["eject", disk.devNode], timeout: remaining)
+                let out = String(data: r.out, encoding: .utf8) ?? ""
+                lines.append(contentsOf: (out + r.err).split(separator: "\n").map(String.init))
                 if r.status == 0 {
+                    exitOK = true
+                    break
+                }
+                if !FormatRunner.diskDevicePresent(name) { break }
+                Thread.sleep(forTimeInterval: 0.25)
+            }
+            let present = FormatRunner.diskDevicePresent(name)
+            let blocker = present ? FormatRunner.blockingProcess(for: disk, diskutilMessage: lines.joined(separator: "\n")) : nil
+            let resolution = FormatRunner.ejectResolution(exitOK: exitOK, diskPresent: present, blocker: blocker)
+            DispatchQueue.main.async {
+                for l in lines { self.emit(.detail, l) }
+                switch resolution {
+                case .ejected:
                     self.emit(.success, "Ejected \(name). You can unplug the drive.")
                     self.outcome = .ejected(title: "Ejected", detail: "\(disk.mediaName) is safe to unplug.")
-                } else {
-                    self.emit(.error, "Couldn't eject \(name). Quit any app using the drive and try again.")
-                    self.outcome = .failure(title: "Eject failed",
-                                            detail: "Quit any app using \(name), then click Eject again or use Finder.")
-                }
-                if r.status == 0 {
                     self.readyDisk = nil
                     self.readyKey = nil
+                case .failed(let detail):
+                    self.emit(.error, "Couldn't eject \(name). \(detail)")
+                    self.outcome = .failure(title: "Eject failed", detail: detail)
                 }
                 self.isRunning = false
                 completion()
             }
         }
+    }
+
+    private static func blockingProcess(for disk: Disk, diskutilMessage: String) -> String? {
+        let listed = shell("/usr/sbin/diskutil", ["list", "-plist"])
+        let mounts = currentMountPoints(wholeDisk: disk.id, listPlist: listed.out) { ident in
+            let info = shell("/usr/sbin/diskutil", ["info", "-plist", "/dev/\(ident)"])
+            guard info.status == 0, let d = plist(info.out) else { return nil }
+            return d["MountPoint"] as? String
+        }
+        for mount in mounts {
+            let listed = shell("/usr/sbin/lsof", [mount])
+            let text = String(data: listed.out, encoding: .utf8) ?? ""
+            if let name = blockerName(fromLsof: text) { return name }
+        }
+        let lower = diskutilMessage.lowercased()
+        if lower.contains("mds") || lower.contains("spotlight") { return "Spotlight" }
+        return nil
+    }
+
+    /// Run a command and stop it if it exceeds `timeout`.
+    static func shellWithTimeout(_ path: String, _ args: [String], timeout: TimeInterval) -> (status: Int32, out: Data, err: String) {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: path)
+        p.arguments = args
+        let outPipe = Pipe()
+        let errPipe = Pipe()
+        p.standardOutput = outPipe
+        p.standardError = errPipe
+        do {
+            try p.run()
+        } catch {
+            return (-1, Data(), "launch failed: \(error.localizedDescription)")
+        }
+        let group = DispatchGroup()
+        group.enter()
+        DispatchQueue.global(qos: .userInitiated).async {
+            p.waitUntilExit()
+            group.leave()
+        }
+        if group.wait(timeout: .now() + timeout) == .timedOut {
+            p.terminate()
+            _ = group.wait(timeout: .now() + 0.5)
+            if p.isRunning { kill(p.processIdentifier, SIGKILL) }
+        }
+        let outData = outPipe.fileHandleForReading.readDataToEndOfFile()
+        let errData = errPipe.fileHandleForReading.readDataToEndOfFile()
+        let status = p.isRunning ? Int32(-1) : p.terminationStatus
+        return (status, outData, String(data: errData, encoding: .utf8) ?? "")
     }
 
     // MARK: Running
@@ -526,7 +719,7 @@ final class FormatRunner: ObservableObject {
         guard var j = job else { return }
 
         if status != 0 && !j.elevated && !j.dryRun && permissionFailure(since: j.attemptStartOffset, stderr: stderr) {
-            emit(.warning, "macOS needs administrator approval for this drive. Asking for your password once to finish.")
+            emit(.warning, "macOS refused this diskutil step, or reported it couldn't open the device. Asking for your password once to finish.")
             j.elevated = true
             job = j
             runAttempt()
@@ -583,18 +776,62 @@ final class FormatRunner: ObservableObject {
     private func cleanupJob() {
         if let j = job {
             FormatRunner.removeStagedJobFiles(scriptURL: j.scriptURL, envURL: j.envURL, helperURL: j.helperURL)
+            if let logPath = j.environment["WIPEOUT_LOG"] {
+                FormatRunner.removeEraseStartedFlag(logPath: logPath)
+            }
+        } else if let logURL {
+            FormatRunner.removeEraseStartedFlag(logPath: logURL.path)
         }
         job = nil
         isRunning = false
     }
 
     /// Remove the staged script, env sidecar, and serial helper for one job.
+    /// The erase-started flag stays until `cleanupJob`, so the elevated retry
+    /// can still see that the disk may already be partly erased.
     static func removeStagedJobFiles(scriptURL: URL, envURL: URL, helperURL: URL?) {
         try? FileManager.default.removeItem(at: scriptURL)
         try? FileManager.default.removeItem(at: envURL)
         if let helperURL {
             try? FileManager.default.removeItem(at: helperURL)
         }
+    }
+
+    /// Delete the erase-started sidecar after the job has fully ended.
+    static func removeEraseStartedFlag(logPath: String) {
+        try? FileManager.default.removeItem(at: eraseStartedFlagURL(logPath: logPath))
+    }
+
+    /// Sidecar written when a destructive step begins, so the elevated retry
+    /// still knows the disk may already be partly erased.
+    static func eraseStartedFlagURL(logPath: String) -> URL {
+        URL(fileURLWithPath: logPath + ".erase-started")
+    }
+
+    /// A zero pass counts as finished only when diskutil exits 0, does not print
+    /// the zeroDisk cancel line, and prints `Finished erase on` the actual target.
+    /// A volume name that merely contains "canceled" does not fail the pass.
+    static func zeroPassSucceeded(exitCode: Int32, output: String, target: String) -> Bool {
+        if exitCode != 0 { return false }
+        let lower = output.lowercased()
+        if lower.contains("forced zerodisk canceled") || lower.contains("forced zerodisk cancelled") {
+            return false
+        }
+        let name = target.hasPrefix("/dev/") ? String(target.dropFirst(5)) : target
+        for line in output.split(whereSeparator: \.isNewline) {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if finishedEraseLine(trimmed, disk: name) { return true }
+        }
+        return false
+    }
+
+    static func finishedEraseLine(_ line: String, disk: String) -> Bool {
+        let prefixes = ["Finished erase on \(disk)", "Finished erase on /dev/\(disk)"]
+        for prefix in prefixes {
+            if line == prefix { return true }
+            if line.hasPrefix(prefix + " ") || line.hasPrefix(prefix + "(") { return true }
+        }
+        return false
     }
 
     /// True when this attempt's output looks like macOS refused for lack of privilege.
@@ -801,6 +1038,9 @@ final class FormatRunner: ObservableObject {
             "WIPEOUT_DISK_UUID": disk.diskUUID,
             "WIPEOUT_MEDIA_UUID": disk.mediaUUID,
             "WIPEOUT_SERIAL": disk.serial,
+            "WIPEOUT_VENDOR": disk.vendor,
+            "WIPEOUT_MODEL": disk.model,
+            "WIPEOUT_WEAK": DiskScanner.isWeakSerial(disk.serial) && disk.diskUUID.isEmpty && disk.mediaUUID.isEmpty ? "1" : "0",
         ]
     }
 
@@ -817,6 +1057,9 @@ final class FormatRunner: ObservableObject {
     /// that path is written into the script and is never read from the environment.
     static func scriptBody(diskutilPath: String = "/usr/sbin/diskutil") -> String {
         let diskutil = shellSingleQuoted(diskutilPath)
+        let serialKeys = DiskScanner.diskutilSerialKeys.map { key in
+            key.contains(" ") ? "\"\(key)\"" : key
+        }.joined(separator: " ")
         return """
         #!/bin/bash
         set -u
@@ -839,6 +1082,15 @@ final class FormatRunner: ObservableObject {
         EXPECT_DISK_UUID="${WIPEOUT_DISK_UUID:-}"
         EXPECT_MEDIA_UUID="${WIPEOUT_MEDIA_UUID:-}"
         EXPECT_SERIAL="${WIPEOUT_SERIAL:-}"
+        EXPECT_VENDOR="${WIPEOUT_VENDOR:-}"
+        EXPECT_MODEL="${WIPEOUT_MODEL:-}"
+        EXPECT_WEAK="${WIPEOUT_WEAK:-0}"
+        ERASE_FLAG="${WIPEOUT_LOG}.erase-started"
+        if [ -f "$ERASE_FLAG" ]; then
+          ERASE_STARTED=1
+        else
+          ERASE_STARTED=0
+        fi
         MB=$(( SIZE / 1048576 ))
 
         step() { echo "@@STEP $*"; }
@@ -865,8 +1117,144 @@ final class FormatRunner: ObservableObject {
           printf '%s' "$ident" | /usr/bin/sed -E 's/s[0-9].*$//'
         }
 
+        usable_serial() {
+          local serial="$1"
+          serial="${serial#"${serial%%[![:space:]]*}"}"
+          serial="${serial%"${serial##*[![:space:]]}"}"
+          case "$serial" in
+            ""|*[!0]*) printf '%s' "$serial" ;;
+            *) printf '' ;;
+          esac
+        }
+
+        read_serial() {
+          local info="$1" name="$2" protocol="$3" key serial=""
+          for key in \(serialKeys); do
+            serial=$(usable_serial "$(plist_raw "$info" "$key")")
+            if [ -n "$serial" ]; then
+              printf '%s' "$serial"
+              return
+            fi
+          done
+          if [ -n "${WIPEOUT_ID_HELPER:-}" ] && [ -x "$WIPEOUT_ID_HELPER" ]; then
+            serial=$(usable_serial "$("$WIPEOUT_ID_HELPER" "$name" "$protocol" 2>/dev/null || true)")
+          fi
+          printf '%s' "$serial"
+        }
+
+        is_weak_serial() {
+          local serial="$1" first stripped i len c start end run a b asc desc
+          serial=$(usable_serial "$serial")
+          if [ -z "$serial" ]; then return 0; fi
+          first="${serial:0:1}"
+          stripped="${serial//$first/}"
+          if [ -z "$stripped" ]; then return 0; fi
+          i=0
+          len=${#serial}
+          while [ "$i" -lt "$len" ]; do
+            c="${serial:$i:1}"
+            case "$c" in
+              [0-9])
+                start=$i
+                end=$((i + 1))
+                while [ "$end" -lt "$len" ]; do
+                  c="${serial:$end:1}"
+                  case "$c" in
+                    [0-9]) end=$((end + 1)) ;;
+                    *) break ;;
+                  esac
+                done
+                run=$((end - start))
+                if [ "$run" -ge 6 ]; then
+                  asc=1
+                  desc=1
+                  a=$start
+                  while [ $((a + 1)) -lt "$end" ]; do
+                    b=$((a + 1))
+                    if [ $(( ${serial:$b:1} - ${serial:$a:1} )) -ne 1 ]; then asc=0; fi
+                    if [ $(( ${serial:$a:1} - ${serial:$b:1} )) -ne 1 ]; then desc=0; fi
+                    a=$b
+                  done
+                  if [ "$asc" -eq 1 ] || [ "$desc" -eq 1 ]; then return 0; fi
+                fi
+                i=$end
+                ;;
+              *) i=$((i + 1)) ;;
+            esac
+          done
+          return 1
+        }
+
+        listing_refusal() {
+          local why="$1"
+          if [ "$ERASE_STARTED" = "1" ]; then
+            err "Refused: ${why}. The disk may be partly erased. Click Rescan, then run the format again."
+          else
+            err "Refused: ${why}. Nothing was erased."
+          fi
+          exit 25
+        }
+
+        refuse_duplicates() {
+          local list other info i found oserial ouuid omedia_uuid osize omedia oprotocol
+          if ! list=$("$DISKUTIL" list -plist physical 2>/dev/null); then
+            listing_refusal "could not list connected drives"
+          fi
+          if ! printf '%s' "$list" | /usr/bin/plutil -lint - >/dev/null 2>&1; then
+            listing_refusal "could not list connected drives"
+          fi
+          found=0
+          i=0
+          while other=$(plist_raw "$list" "WholeDisks.$i"); [ -n "$other" ]; do
+            i=$((i + 1))
+            if [ "$other" = "$NAME" ]; then
+              found=1
+              continue
+            fi
+            if ! info=$("$DISKUTIL" info -plist "/dev/$other" 2>/dev/null); then
+              listing_refusal "could not read a connected drive"
+            fi
+            if ! printf '%s' "$info" | /usr/bin/plutil -lint - >/dev/null 2>&1; then
+              listing_refusal "could not read a connected drive"
+            fi
+            ouuid=$(plist_raw "$info" DiskUUID)
+            omedia_uuid=$(plist_raw "$info" MediaUUID)
+            osize=$(plist_raw "$info" Size)
+            if [ -z "$osize" ]; then osize=$(plist_raw "$info" TotalSize); fi
+            omedia=$(plist_raw "$info" MediaName)
+            if [ -z "$omedia" ]; then omedia=$(plist_raw "$info" IORegistryEntryName); fi
+            omedia="${omedia#"${omedia%%[![:space:]]*}"}"
+            omedia="${omedia%"${omedia##*[![:space:]]}"}"
+            oprotocol=$(plist_raw "$info" BusProtocol)
+            oserial=$(read_serial "$info" "$other" "$oprotocol")
+            if [ -n "$EXPECT_DISK_UUID" ] && [ -n "$ouuid" ] && [ "$ouuid" = "$EXPECT_DISK_UUID" ]; then
+              err "Two identical drives are connected with the same serial number. Unplug one, then click Rescan."
+              exit 25
+            fi
+            if [ -n "$EXPECT_MEDIA_UUID" ] && [ -n "$omedia_uuid" ] && [ "$omedia_uuid" = "$EXPECT_MEDIA_UUID" ]; then
+              err "Two identical drives are connected with the same serial number. Unplug one, then click Rescan."
+              exit 25
+            fi
+            if [ -n "$EXPECT_SERIAL" ] && [ -n "$oserial" ] && [ "$oserial" = "$EXPECT_SERIAL" ]; then
+              if [ "$EXPECT_WEAK" = "1" ]; then
+                if [ -z "$ouuid" ] && [ -z "$omedia_uuid" ] && is_weak_serial "$oserial" \\
+                  && [ "$osize" = "$SIZE" ] && [ "$omedia" = "$EXPECT_MODEL" ]; then
+                  err "Two identical drives are connected with the same serial number. Unplug one, then click Rescan."
+                  exit 25
+                fi
+              else
+                err "Two identical drives are connected with the same serial number. Unplug one, then click Rescan."
+                exit 25
+              fi
+            fi
+          done
+          if [ "$found" -ne 1 ]; then
+            listing_refusal "could not list connected drives"
+          fi
+        }
+
         verify_target() {
-          local info uuid media_uuid size media internal removable root data store boot
+          local info uuid media_uuid size media internal removable ejectable protocol root data store boot
           if ! info=$("$DISKUTIL" info -plist "$DISK" 2>/dev/null); then
             err "Refused: ${NAME} disappeared before the wipe."
             exit 20
@@ -879,14 +1267,12 @@ final class FormatRunner: ObservableObject {
           if [ -z "$media" ]; then media=$(plist_raw "$info" IORegistryEntryName); fi
           media="${media#"${media%%[![:space:]]*}"}"
           media="${media%"${media##*[![:space:]]}"}"
-          serial=$(plist_raw "$info" SerialNumber)
-          if [ -z "$serial" ]; then serial=$(plist_raw "$info" "Serial Number"); fi
-          if [ -z "$serial" ] && [ -n "${WIPEOUT_ID_HELPER:-}" ] && [ -x "$WIPEOUT_ID_HELPER" ]; then
-            serial=$("$WIPEOUT_ID_HELPER" "$NAME" 2>/dev/null || true)
-          fi
+          protocol=$(plist_raw "$info" BusProtocol)
+          serial=$(read_serial "$info" "$NAME" "$protocol")
           internal=$(plist_raw "$info" Internal)
           removable=$(plist_raw "$info" RemovableMedia)
           if [ -z "$removable" ]; then removable=$(plist_raw "$info" Removable); fi
+          ejectable=$(plist_raw "$info" Ejectable)
           if [ -z "$uuid" ] && [ -z "$media_uuid" ] && [ -z "$serial" ]; then
             err "Refused: ${NAME} has no stable identifier (disk UUID, media UUID, or hardware serial)."
             exit 24
@@ -918,6 +1304,17 @@ final class FormatRunner: ObservableObject {
               exit 21
             fi
           fi
+          if [ "$EXPECT_WEAK" = "1" ]; then
+            vendor=$(plist_raw "$info" "USB Vendor Name")
+            if [ -z "$vendor" ]; then vendor=$(plist_raw "$info" kUSBVendorString); fi
+            if [ -z "$vendor" ] && [ -n "${WIPEOUT_ID_HELPER:-}" ] && [ -x "$WIPEOUT_ID_HELPER" ]; then
+              vendor=$("$WIPEOUT_ID_HELPER" vendor "$NAME" 2>/dev/null || true)
+            fi
+            if [ "$size" != "$SIZE" ] || [ "$media" != "$EXPECT_MODEL" ] || [ "$vendor" != "$EXPECT_VENDOR" ]; then
+              err "Refused: ${NAME} is not the same device that was selected."
+              exit 21
+            fi
+          fi
           if [ "$size" != "$SIZE" ]; then
             err "Refused: ${NAME} size changed since it was selected."
             exit 21
@@ -926,7 +1323,7 @@ final class FormatRunner: ObservableObject {
             err "Refused: ${NAME} media name changed since it was selected."
             exit 21
           fi
-          if [ "$internal" = "true" ] && [ "$removable" != "true" ]; then
+          if [ "$internal" = "true" ] && [ "$removable" != "true" ] && [ "$ejectable" != "true" ] && [ "$protocol" != "Secure Digital" ]; then
             err "Refused: ${NAME} is an internal fixed disk."
             exit 22
           fi
@@ -949,6 +1346,7 @@ final class FormatRunner: ObservableObject {
             err "Refused: ${NAME} backs the running system."
             exit 23
           fi
+          refuse_duplicates
         }
 
         echo "=== wipeout $(date '+%Y-%m-%d %H:%M:%S') ($(id -un)) ==="
@@ -970,6 +1368,10 @@ final class FormatRunner: ObservableObject {
 
         step "Clearing the old partition map…"
         verify_target
+        if [ "$DRY" -eq 0 ]; then
+          ERASE_STARTED=1
+          : > "$ERASE_FLAG"
+        fi
         run diskutil eraseDisk free NONE "$SCHEME" "$DISK"
         if [ $? -ne 0 ] && [ "$DRY" -eq 0 ]; then
           err "Couldn't clear the old partition map. Stopping so the disk is not left in a partial state."
@@ -979,10 +1381,55 @@ final class FormatRunner: ObservableObject {
         if [ "$DEEP" -eq 1 ]; then
           step "Writing zeros to all ${MB} MiB (this takes a while)…"
           verify_target
-          run diskutil zeroDisk force "$DISK"
-          if [ $? -ne 0 ] && [ "$DRY" -eq 0 ]; then
-            err "Deep wipe (zeroDisk) failed."
-            exit 11
+          echo "@@CMD diskutil zeroDisk force $DISK"
+          if [ "$DRY" -eq 0 ]; then
+            ZERO_LOG=$(/usr/bin/mktemp /tmp/wipeout-zero.XXXXXX)
+            ZERO_START=$(/bin/date +%s)
+            # zeroDisk still asks "Proceed? (y/N)" even with force, and a closed
+            # stdin cancels the erase while diskutil still exits 0.
+            printf 'y\n' | "$DISKUTIL" zeroDisk force "$DISK" >"$ZERO_LOG" 2>&1 &
+            ZERO_PID=$!
+            ZERO_LAST_NOTE=$ZERO_START
+            while /bin/kill -0 "$ZERO_PID" 2>/dev/null; do
+              /bin/sleep 0.2
+              if /bin/kill -0 "$ZERO_PID" 2>/dev/null; then
+                ZERO_NOW=$(/bin/date +%s)
+                if [ $((ZERO_NOW - ZERO_LAST_NOTE)) -ge 2 ]; then
+                  ZERO_LAST_NOTE=$ZERO_NOW
+                  info "Zero pass still running, $((ZERO_NOW - ZERO_START))s elapsed…"
+                fi
+              fi
+            done
+            wait "$ZERO_PID"
+            ZERO_STATUS=$?
+            /bin/cat "$ZERO_LOG"
+            ZERO_NOW=$(/bin/date +%s)
+            info "Zero pass ended after $((ZERO_NOW - ZERO_START))s."
+            ZERO_OUT=$(/bin/cat "$ZERO_LOG")
+            /bin/rm -f "$ZERO_LOG"
+            ZERO_LOWER=$(printf '%s' "$ZERO_OUT" | /usr/bin/tr '[:upper:]' '[:lower:]')
+            if [ "$ZERO_STATUS" -ne 0 ]; then
+              err "Deep wipe (zeroDisk) failed."
+              exit 11
+            fi
+            case "$ZERO_LOWER" in
+              *"forced zerodisk canceled"*|*"forced zerodisk cancelled"*)
+                err "Deep wipe was canceled. The disk was not zeroed."
+                exit 11
+                ;;
+            esac
+            ZERO_FINISHED=0
+            while IFS= read -r ZERO_LINE || [ -n "$ZERO_LINE" ]; do
+              case "$ZERO_LINE" in
+                "Finished erase on $NAME"|"Finished erase on $NAME "*|"Finished erase on $NAME("*|"Finished erase on $DISK"|"Finished erase on $DISK "*|"Finished erase on $DISK("*)
+                  ZERO_FINISHED=1
+                  ;;
+              esac
+            done < <(/usr/bin/printf '%s\n' "$ZERO_OUT")
+            if [ "$ZERO_FINISHED" -ne 1 ]; then
+              err "Deep wipe did not finish. The disk was not confirmed zeroed."
+              exit 11
+            fi
           fi
         fi
 

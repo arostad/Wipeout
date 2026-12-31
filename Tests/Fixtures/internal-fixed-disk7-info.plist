@@ -8,11 +8,17 @@
 	<string>disk7</string>
 	<key>DiskUUID</key>
 	<string>INTERNAL-1111-2222-3333-444444444444</string>
+	<key>Ejectable</key>
+	<false/>
 	<key>Internal</key>
 	<true/>
 	<key>MediaName</key>
 	<string>APPLE SSD AP0512</string>
+	<key>Removable</key>
+	<false/>
 	<key>RemovableMedia</key>
+	<false/>
+	<key>RemovableMediaOrExternalDevice</key>
 	<false/>
 	<key>Size</key>
 	<integer>500000000000</integer>

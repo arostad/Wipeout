@@ -116,7 +116,7 @@ private struct LabeledRow<Content: View>: View {
 }
 
 /// UserDefaults key for "Check for updates at launch". Defaults to on.
-let checkUpdatesAtLaunchKey = "checkForUpdatesAtLaunch"
+let checkUpdatesAtLaunchKey = UpdateLaunchPreference.key
 
 /// Shared install state for the main-window update popover and the About window.
 @MainActor
@@ -311,9 +311,10 @@ private struct AboutView: View {
                             .font(Wordmark.font)
                             .tracking(Wordmark.tracking)
                         Text("Version \(BuildInfo.version)")
-                            .font(.headline)
+                            .font(.headline.weight(.bold))
                         Link("GitHub project page", destination: sourceURL)
                             .font(.callout)
+                            .underline()
                     }
                 }
 
@@ -333,7 +334,7 @@ private struct AboutView: View {
 
                 OrangeCheckbox(title: "Check for updates at launch (recommended)", isOn: $checkAtLaunch)
 
-                Text("Each update check sends one anonymous request to the wipeout update server. It counts only the country and region the request came from, for a rough guesstimate of the app's popularity (or lack thereof) for my own curiosity. Your IP address is never stored, and no identifiers, cookies, or telemetry are used.")
+                Text("Each update check sends one anonymous request to the Wipeout update server. It counts only the country and region the request came from, for a rough guesstimate of the app’s popularity (or lack thereof) for my own curiosity. Your IP address is never stored; to avoid counting repeat checks, the server keeps a one-way scrambled code for up to one day, then deletes it. No identifiers, cookies, or telemetry are used.")
                     .font(.caption)
                     .foregroundColor(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -367,7 +368,6 @@ private struct AboutView: View {
             }
             .padding(.horizontal, 20)
             .padding(.vertical, 12)
-            .background(Color(nsColor: .windowBackgroundColor).opacity(0.6))
         }
         .frame(width: 460)
     }
@@ -428,7 +428,6 @@ struct ContentView: View {
     @State private var showingUpdatePopover = false
     @State private var updateMessage = ""
     @State private var showDetails = false
-    @AppStorage(checkUpdatesAtLaunchKey) private var checkAtLaunch = true
 
     /// Everything that defines a format job. Changing any of it drops the Eject state.
     private var settingsKey: String {
@@ -444,7 +443,7 @@ struct ContentView: View {
     }
 
     private var visibleDisks: [Disk] {
-        disks.filter { showInternal || !$0.isInternal }
+        disks.filter { showInternal || $0.isVisibleByDefault }
     }
 
     private var selected: Disk? {
@@ -477,6 +476,9 @@ struct ContentView: View {
         if !d.hasStableIdentity {
             return "\(d.devNode) has no stable identifier (disk UUID, media UUID, or hardware serial). Formatting is blocked."
         }
+        if d.isDuplicateIdentity {
+            return DiskScanner.duplicateIdentityMessage
+        }
         return "Idle. \(d.devNode) is selected. Choose a format, then click Erase & Format."
     }
 
@@ -502,7 +504,7 @@ struct ContentView: View {
 
                 if let d = selected {
                     if d.isBootDisk {
-                        Text("** SYSTEM DISK **")
+                        Text(Disk.systemDiskLabel)
                             .font(.caption).bold()
                             .foregroundColor(.wipeoutError)
                     }
@@ -523,6 +525,10 @@ struct ContentView: View {
                             .foregroundColor(.wipeoutWarning)
                     } else if !d.hasStableIdentity {
                         Text("This disk has no stable identifier (disk UUID, media UUID, or hardware serial). Formatting is blocked.")
+                            .font(.caption).bold()
+                            .foregroundColor(.wipeoutError)
+                    } else if d.isDuplicateIdentity {
+                        Text(DiskScanner.duplicateIdentityMessage)
                             .font(.caption).bold()
                             .foregroundColor(.wipeoutError)
                     }
@@ -664,8 +670,11 @@ struct ContentView: View {
                         .font(.caption)
                         .foregroundColor(ok ? .wipeoutSuccess : .wipeoutError)
                 }
-                OrangeCheckbox(title: "Show details", isOn: $showDetails)
-                    .help("Show the raw diskutil output")
+                OrangeCheckbox(
+                    title: "Show details",
+                    isOn: $showDetails,
+                    helpText: "Show the commands and full output in the console."
+                )
                 Button("Copy") {
                     NSPasteboard.general.clearContents()
                     NSPasteboard.general.setString(runner.console, forType: .string)
@@ -738,6 +747,9 @@ struct ContentView: View {
         .onChange(of: settingsKey) { _ in runner.clearReady() }
         .onChange(of: selectedID) { newValue in
             selectedIdentity = disks.first(where: { $0.id == newValue })?.identityKey ?? ""
+            if confirming && EraseConfirmation.shouldDismiss(selectedID: newValue, disks: disks) {
+                confirming = false
+            }
         }
         .onChange(of: showInternal) { _ in
             reconcileSelection()
@@ -747,6 +759,9 @@ struct ContentView: View {
         }
         .onChange(of: runner.lastExitOK) { ok in
             if ok == false { showDetails = true }
+        }
+        .onChange(of: runner.readyKey) { key in
+            if key != nil { refreshAfterSuccessfulFormat() }
         }
         .onAppear {
             diskMonitor.start()
@@ -857,7 +872,11 @@ struct ContentView: View {
     private func checkForUpdatesOnce() {
         guard !didCheckForUpdates else { return }
         didCheckForUpdates = true
-        guard checkAtLaunch else { return }
+        // Automated runs set WIPEOUT_SKIP_UPDATE_PING=1 and leave launch checks off.
+        guard UpdateLaunchPreference.shouldCheckAtLaunch(
+            defaults: .standard,
+            skipUpdatePing: UpdateChecker.skipUpdatePing
+        ) else { return }
         Task {
             let info = await UpdateChecker.check()
             if info.isNewer {
@@ -910,27 +929,74 @@ struct ContentView: View {
         selectedIdentity = result.selectedIdentity
     }
 
+    /// After a successful format, reload volume labels from diskutil and keep
+    /// the same disk selected. Retries briefly if the volume name is not
+    /// published yet. Does not auto-pick a replacement, and does not skip the
+    /// later identity re-check.
+    private func refreshAfterSuccessfulFormat(attempt: Int = 0) {
+        guard let formatted = runner.readyDisk else { return }
+        runner.refreshNTFSSupport()
+        let found = DiskScanner.scan()
+        disks = found
+        let result = DiskScanner.selectionAfterSuccessfulFormat(
+            formatted: formatted,
+            disks: found,
+            showInternal: showInternal
+        )
+        selectedID = result.selectedID
+        selectedIdentity = result.selectedIdentity
+        if result.clearedBecauseChanged {
+            runner.appendLocal("The selected drive changed or was removed. Pick a drive again.")
+            return
+        }
+        guard !DiskScanner.postFormatVolumeLabelReady(formattedID: formatted.id, disks: found),
+              attempt < DiskScanner.postFormatRetryDelays.count else { return }
+        let delay = DiskScanner.postFormatRetryDelays[attempt]
+        let readyKey = runner.readyKey
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+            guard runner.readyKey == readyKey else { return }
+            refreshAfterSuccessfulFormat(attempt: attempt + 1)
+        }
+    }
+
     /// DiskArbitration refresh: keep the current pick only when the same device is still present.
     private func rescanAfterHardwareChange() {
         runner.refreshNTFSSupport()
         let found = DiskScanner.scan()
         disks = found
-        let visible = found.filter { showInternal || !$0.isInternal }
+        let visible = found.filter { showInternal || $0.isVisibleByDefault }
         if selectedID.isEmpty {
             selectedIdentity = ""
             return
         }
         if let current = visible.first(where: { $0.id == selectedID }),
            current.identityKey == selectedIdentity {
+            if confirming && current.isDuplicateIdentity {
+                confirming = false
+                runner.appendLocal(DiskScanner.duplicateIdentityMessage)
+            }
             return
         }
         selectedID = ""
         selectedIdentity = ""
+        if confirming {
+            confirming = false
+        }
         runner.appendLocal("The selected drive changed or was removed. Pick a drive again.")
     }
 
     private func launch() {
-        guard let d = selected else { return }
+        guard let d = selected else {
+            confirming = false
+            runner.appendLocal(EraseConfirmation.driveChangedMessage)
+            return
+        }
+        if EraseConfirmation.shouldRefuseDuplicate(selectedID: d.id, disks: disks)
+            || DiskScanner.duplicateIdentityRefusal(d, among: disks) != nil {
+            confirming = false
+            runner.appendLocal(DiskScanner.duplicateIdentityMessage)
+            return
+        }
         runner.start(disk: d, fs: fs, volumeName: volumeName, dryRun: dryRun, deepWipe: deepWipe,
                      schemeOverride: fs.allowsSchemeOverride ? uefiScheme : nil,
                      settingsKey: settingsKey)
@@ -1163,12 +1229,18 @@ struct PrimaryButtonStyle: ButtonStyle {
 struct OrangeCheckbox: View {
     let title: String
     @Binding var isOn: Bool
+    var helpText: String? = nil
     @Environment(\.isEnabled) private var isEnabled
 
     var body: some View {
-        OrangeCheckboxRepresentable(title: title, isOn: $isOn, isEnabled: isEnabled)
+        let box = OrangeCheckboxRepresentable(title: title, isOn: $isOn, isEnabled: isEnabled, helpText: helpText)
             .fixedSize()
             .opacity(isEnabled ? 1 : 0.5)
+        if let helpText, !helpText.isEmpty {
+            box.help(helpText)
+        } else {
+            box
+        }
     }
 }
 
@@ -1176,6 +1248,7 @@ private struct OrangeCheckboxRepresentable: NSViewRepresentable {
     let title: String
     @Binding var isOn: Bool
     var isEnabled: Bool
+    var helpText: String?
 
     func makeNSView(context: Context) -> OrangeCheckboxNSView {
         let view = OrangeCheckboxNSView()
@@ -1190,9 +1263,13 @@ private struct OrangeCheckboxRepresentable: NSViewRepresentable {
         view.onToggle = { isOn.toggle() }
         view.invalidateIntrinsicContentSize()
         view.needsDisplay = true
+        view.toolTip = helpText
         view.setAccessibilityTitle(title)
         view.setAccessibilityValue(NSNumber(value: isOn))
         view.setAccessibilityEnabled(isEnabled)
+        if let helpText, !helpText.isEmpty {
+            view.setAccessibilityHelp(helpText)
+        }
     }
 }
 

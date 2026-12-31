@@ -1,0 +1,56 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Bootable</key>
+	<false/>
+	<key>BusProtocol</key>
+	<string>Secure Digital</string>
+	<key>Content</key>
+	<string>FDisk_partition_scheme</string>
+	<key>DeviceBlockSize</key>
+	<integer>512</integer>
+	<key>DeviceIdentifier</key>
+	<string>disk4</string>
+	<key>DeviceNode</key>
+	<string>/dev/disk4</string>
+	<key>DeviceTreePath</key>
+	<string>IODeviceTree:/arm-io/apcie0/pci-bridge1/pcie-sdreader@0</string>
+	<key>Ejectable</key>
+	<true/>
+	<key>EjectableMediaAutomaticUnderSoftwareControl</key>
+	<true/>
+	<key>EjectableOnly</key>
+	<true/>
+	<key>IORegistryEntryName</key>
+	<string>Apple SDXC Reader Media</string>
+	<key>Internal</key>
+	<true/>
+	<key>MediaName</key>
+	<string>Built In SDXC Reader</string>
+	<key>MediaType</key>
+	<string>Generic</string>
+	<key>ParentWholeDisk</key>
+	<string>disk4</string>
+	<key>Removable</key>
+	<true/>
+	<key>RemovableMedia</key>
+	<true/>
+	<key>RemovableMediaOrExternalDevice</key>
+	<true/>
+	<key>Size</key>
+	<integer>1990000000</integer>
+	<key>SolidState</key>
+	<false/>
+	<key>TotalSize</key>
+	<integer>1990000000</integer>
+	<key>VirtualOrPhysical</key>
+	<string>Physical</string>
+	<key>WholeDisk</key>
+	<true/>
+	<key>Writable</key>
+	<true/>
+	<key>WritableMedia</key>
+	<true/>
+</dict>
+</plist>

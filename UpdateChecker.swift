@@ -201,10 +201,6 @@ private final class OneShotRequest: NSObject, URLSessionDataDelegate {
 }
 
 enum UpdateChecker {
-    private static let workerVersionURL =
-        "https://wipeout-update-pings.dataspike.workers.dev/version.txt"
-    private static let fallbackVersionURL =
-        "https://github.com/arostad/Wipeout/releases/download/latest/version.txt"
     /// Preferred assets (0.4.16+). The legacy names stay published so 0.4.15
     /// and older updaters can still download and verify an update.
     private static let zipURL =
@@ -228,42 +224,45 @@ enum UpdateChecker {
         "release-assets.githubusercontent.com",
     ]
 
-    /// CI and automated runs set WIPEOUT_SKIP_UPDATE_PING=1 so the Worker is not counted.
+    /// CI and automated runs set WIPEOUT_SKIP_UPDATE_PING=1 so the Worker is not contacted.
     static var skipUpdatePing: Bool {
         ProcessInfo.processInfo.environment["WIPEOUT_SKIP_UPDATE_PING"] == "1"
     }
 
     static func check() async -> UpdateInfo {
         let current = NumericVersion(BuildInfo.version)
-        var lastRemoteText = ""
-        var lastError = "Could not read the latest version."
-
-        let urls = skipUpdatePing ? [fallbackVersionURL] : [workerVersionURL, fallbackVersionURL]
-        for url in urls {
-            do {
-                let body = try await getSmall(url)
-                guard let text = String(data: body, encoding: .utf8) else {
-                    throw UpdateError.message("Latest version string was not readable.")
-                }
-                let firstLine = text.prefix { !$0.isNewline }
-                    .trimmingCharacters(in: .whitespacesAndNewlines)
-                lastRemoteText = firstLine
-                guard !firstLine.isEmpty,
-                      let remote = NumericVersion(firstLine),
-                      let current else {
-                    throw UpdateError.message("Latest version string was not readable.")
-                }
-                return UpdateInfo(
-                    remoteVersion: firstLine,
-                    isNewer: remote > current,
-                    error: nil
-                )
-            } catch {
-                lastError = error.localizedDescription
+        let defaults = UserDefaults.standard
+        let today = UpdatePing.localDateString()
+        let unixMilliseconds = Int64(Date().timeIntervalSince1970 * 1_000)
+        let fetched = await UpdateCheckCoalescer.shared.fetchLatest(
+            skipWorker: skipUpdatePing,
+            defaults: defaults,
+            today: today,
+            unixMilliseconds: unixMilliseconds
+        ) { url in
+            let body = try await getSmall(url.absoluteString, cacheBust: false)
+            guard let text = String(data: body, encoding: .utf8) else {
+                throw UpdateError.message("Latest version string was not readable.")
             }
+            return text
         }
 
-        return UpdateInfo(remoteVersion: lastRemoteText, isNewer: false, error: lastError)
+        guard let firstLine = fetched.text,
+              let remote = NumericVersion(firstLine),
+              let current else {
+            return UpdateInfo(
+                remoteVersion: fetched.text ?? "",
+                isNewer: false,
+                error: fetched.error.isEmpty
+                    ? "Latest version string was not readable."
+                    : fetched.error
+            )
+        }
+        return UpdateInfo(
+            remoteVersion: firstLine,
+            isNewer: remote > current,
+            error: nil
+        )
     }
 
     static func downloadAndRestart(
@@ -325,6 +324,13 @@ enum UpdateChecker {
         return url
     }
 
+    private static func absoluteURL(_ value: String) throws -> URL {
+        guard let url = URL(string: value) else {
+            throw UpdateError.message("The update URL was invalid.")
+        }
+        return url
+    }
+
     private static func ensureTrusted(_ url: URL) throws {
         let components = URLComponents(url: url, resolvingAgainstBaseURL: false)
         guard url.scheme?.lowercased() == "https",
@@ -343,14 +349,14 @@ enum UpdateChecker {
             timeoutInterval: 60
         )
         request.httpShouldHandleCookies = false
-        request.setValue("Wipeout", forHTTPHeaderField: "User-Agent")
+        request.setValue(UpdatePing.userAgent, forHTTPHeaderField: "User-Agent")
         request.setValue("no-cache", forHTTPHeaderField: "Cache-Control")
         request.setValue("no-cache", forHTTPHeaderField: "Pragma")
         return request
     }
 
-    private static func getSmall(_ value: String) async throws -> Data {
-        var current = try freshURL(value)
+    private static func getSmall(_ value: String, cacheBust: Bool = true) async throws -> Data {
+        var current = cacheBust ? try freshURL(value) : try absoluteURL(value)
         for redirectCount in 0...maximumRedirects {
             try ensureTrusted(current)
             let oneShot = OneShotRequest(output: nil, maximumBytes: maximumSmallResponseBytes)
