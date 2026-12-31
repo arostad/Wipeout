@@ -400,9 +400,15 @@ final class FormatRunner: ObservableObject {
             emit(.error, DiskScanner.duplicateIdentityMessage)
             return
         }
-        if let reason = DiskScanner.duplicateIdentityRefusal(disk, listing: DiskScanner.liveDiskListing()) {
-            emit(.error, reason)
+        switch DiskScanner.liveDiskListingResult() {
+        case .failed(let message):
+            emit(.error, message)
             return
+        case .disks(let disks):
+            if DiskScanner.duplicateIdentityRefusal(disk, among: disks) != nil {
+                emit(.error, DiskScanner.duplicateIdentityMessage)
+                return
+            }
         }
         if let reason = DiskScanner.verifyTarget(disk) {
             emit(.error, "Refused: \(reason)")
@@ -1156,7 +1162,11 @@ final class FormatRunner: ObservableObject {
               continue
             fi
             if ! info=$("$DISKUTIL" info -plist "/dev/$other" 2>/dev/null); then
-              err "Refused: could not list connected drives. Nothing was erased."
+              err "Refused: could not read a connected drive. Nothing was erased."
+              exit 25
+            fi
+            if ! printf '%s' "$info" | /usr/bin/plutil -lint - >/dev/null 2>&1; then
+              err "Refused: could not read a connected drive. Nothing was erased."
               exit 25
             fi
             ouuid=$(plist_raw "$info" DiskUUID)

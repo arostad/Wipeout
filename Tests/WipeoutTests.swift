@@ -1650,6 +1650,45 @@ final class WipeoutTests: XCTestCase {
         XCTAssertNil(DiskScanner.duplicateIdentityRefusal(selected, listing: [selected]))
     }
 
+    func testUnreadableDiskInfoFailsTheListingClosed() throws {
+        let list = try fixture("duplicate-pair-list.plist")
+        let disk5 = try fixture("duplicate-strong-disk5-info.plist")
+        let disk6 = try fixture("duplicate-strong-disk6-info.plist")
+        XCTAssertNotNil(DiskScanner.completeScan(
+            listPlist: list,
+            infoPlists: ["disk5": disk5, "disk6": disk6],
+            bootMountPlists: []
+        ))
+        XCTAssertNil(DiskScanner.completeScan(
+            listPlist: list,
+            infoPlists: ["disk5": disk5],
+            bootMountPlists: []
+        ))
+        XCTAssertNil(DiskScanner.completeScan(
+            listPlist: list,
+            infoPlists: ["disk5": disk5, "disk6": Data("not a plist".utf8)],
+            bootMountPlists: []
+        ))
+        XCTAssertEqual(
+            DiskScanner.unreadableDiskMessage,
+            "Could not read a connected drive. Nothing was erased."
+        )
+    }
+
+    func testScriptRefusesWhenAnotherDiskInfoIsUnreadable() throws {
+        let unreadable = try runDuplicateScript(listMode: .unreadableSibling)
+        XCTAssertEqual(unreadable.status, 25, "status \(unreadable.status) log:\n\(unreadable.log)")
+        XCTAssertTrue(unreadable.log.contains("could not read a connected drive"), unreadable.log)
+        XCTAssertFalse(unreadable.zeroed)
+        XCTAssertFalse(unreadable.partitioned)
+
+        let garbage = try runDuplicateScript(listMode: .unparseableSibling)
+        XCTAssertEqual(garbage.status, 25, "status \(garbage.status) log:\n\(garbage.log)")
+        XCTAssertTrue(garbage.log.contains("could not read a connected drive"), garbage.log)
+        XCTAssertFalse(garbage.zeroed)
+        XCTAssertFalse(garbage.partitioned)
+    }
+
     func testScriptRefusesWhenDiskListingFails() throws {
         let result = try runDuplicateScript(listMode: .fail)
         XCTAssertEqual(result.status, 25, "status \(result.status) log:\n\(result.log)")
@@ -1685,6 +1724,8 @@ final class WipeoutTests: XCTestCase {
         case fail
         case duplicateAlways
         case singleThenDuplicate
+        case unreadableSibling
+        case unparseableSibling
     }
 
     private func runDuplicateScript(
@@ -1715,6 +1756,8 @@ final class WipeoutTests: XCTestCase {
         case .fail: listModeValue = "fail"
         case .duplicateAlways: listModeValue = "duplicate"
         case .singleThenDuplicate: listModeValue = "later"
+        case .unreadableSibling: listModeValue = "unreadable"
+        case .unparseableSibling: listModeValue = "unparseable"
         }
         let stubBody = """
         #!/bin/bash
@@ -1724,6 +1767,13 @@ final class WipeoutTests: XCTestCase {
             exit 0
           fi
           if [ "$3" = "/dev/disk6" ] || [ "$3" = "disk6" ]; then
+            if [ "\(listModeValue)" = "unreadable" ]; then
+              exit 1
+            fi
+            if [ "\(listModeValue)" = "unparseable" ]; then
+              echo "not a plist"
+              exit 0
+            fi
             cat \(FormatRunner.shellSingleQuoted(info6.path))
             exit 0
           fi
@@ -1733,7 +1783,7 @@ final class WipeoutTests: XCTestCase {
           if [ "\(listModeValue)" = "fail" ]; then
             exit 1
           fi
-          if [ "\(listModeValue)" = "duplicate" ] || { [ "\(listModeValue)" = "later" ] && [ -f \(FormatRunner.shellSingleQuoted(zeroedFlag.path)) ]; }; then
+          if [ "\(listModeValue)" = "duplicate" ] || [ "\(listModeValue)" = "unreadable" ] || [ "\(listModeValue)" = "unparseable" ] || { [ "\(listModeValue)" = "later" ] && [ -f \(FormatRunner.shellSingleQuoted(zeroedFlag.path)) ]; }; then
             cat \(FormatRunner.shellSingleQuoted(dir.appendingPathComponent("list-two.plist").path))
           else
             cat \(FormatRunner.shellSingleQuoted(dir.appendingPathComponent("list-one.plist").path))

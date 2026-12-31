@@ -219,24 +219,68 @@ enum DiskScanner {
     /// Live disk list, or nil when `diskutil list` fails or is unreadable.
     /// A failed listing must not be treated as "no duplicates".
     static func liveDiskListing() -> [Disk]? {
+        switch liveDiskListingResult() {
+        case .disks(let disks): return disks
+        case .failed: return nil
+        }
+    }
+
+    enum LiveDiskListingResult {
+        case disks([Disk])
+        case failed(String)
+    }
+
+    /// Fail closed: a missing or unreadable disk info is not skipped.
+    static func liveDiskListingResult() -> LiveDiskListingResult {
         let listed = shell("/usr/sbin/diskutil", ["list", "-plist", "physical"])
-        guard listed.status == 0, plist(listed.out) != nil else { return nil }
+        guard listed.status == 0, let root = plist(listed.out) else {
+            return .failed(listingFailedMessage)
+        }
         let listedAll = shell("/usr/sbin/diskutil", ["list", "-plist"])
         var infoByIdent: [String: Data] = [:]
-        if let root = plist(listed.out) {
-            for ident in root["WholeDisks"] as? [String] ?? [] {
-                let r = shell("/usr/sbin/diskutil", ["info", "-plist", "/dev/\(ident)"])
-                if r.status == 0 { infoByIdent[ident] = r.out }
+        for ident in root["WholeDisks"] as? [String] ?? [] {
+            let r = shell("/usr/sbin/diskutil", ["info", "-plist", "/dev/\(ident)"])
+            guard r.status == 0, plist(r.out) != nil else {
+                return .failed(unreadableDiskMessage)
             }
+            infoByIdent[ident] = r.out
         }
         var bootPlists: [Data] = []
         for mount in ["/", "/System/Volumes/Data"] {
             let r = shell("/usr/sbin/diskutil", ["info", "-plist", mount])
             if r.status == 0 { bootPlists.append(r.out) }
         }
-        return markingDuplicateIdentities(
-            scan(listPlist: listed.out, infoPlists: infoByIdent, bootMountPlists: bootPlists, allDisksPlist: listedAll.out)
-                .map(diskWithLiveIdentity)
+        guard let disks = completeScan(
+            listPlist: listed.out,
+            infoPlists: infoByIdent,
+            bootMountPlists: bootPlists,
+            allDisksPlist: listedAll.out
+        ) else {
+            return .failed(unreadableDiskMessage)
+        }
+        return .disks(markingDuplicateIdentities(disks.map(diskWithLiveIdentity)))
+    }
+
+    /// Like `scan`, but nil when a listed whole disk is missing or unreadable.
+    /// Virtual disks that parse successfully are omitted, as in `scan`.
+    static func completeScan(
+        listPlist: Data,
+        infoPlists: [String: Data],
+        bootMountPlists: [Data],
+        allDisksPlist: Data? = nil
+    ) -> [Disk]? {
+        guard let root = plist(listPlist) else { return nil }
+        let wholeDisks = root["WholeDisks"] as? [String] ?? []
+        for ident in wholeDisks {
+            guard let infoData = infoPlists[ident], let info = plist(infoData) else { return nil }
+            if (info["VirtualOrPhysical"] as? String) == "Virtual" { continue }
+            guard disk(from: infoData, ident: ident, volumes: [], bootWholes: []) != nil else { return nil }
+        }
+        return scan(
+            listPlist: listPlist,
+            infoPlists: infoPlists,
+            bootMountPlists: bootMountPlists,
+            allDisksPlist: allDisksPlist
         )
     }
 
@@ -282,6 +326,9 @@ enum DiskScanner {
 
     static let listingFailedMessage =
         "Could not list connected drives. Nothing was erased."
+
+    static let unreadableDiskMessage =
+        "Could not read a connected drive. Nothing was erased."
 
     /// Same stable ID, or the same weak serial with the same model and size and no unique UUID.
     static func disksShareStableID(_ a: Disk, _ b: Disk) -> Bool {
@@ -797,8 +844,13 @@ enum DiskScanner {
             }
             liveSerial = hardwareSerial(bsdName: disk.id, busProtocol: liveProtocol)
         }
-        if let duplicate = duplicateIdentityRefusal(disk, listing: liveDiskListing()) {
-            return duplicate
+        switch liveDiskListingResult() {
+        case .failed(let message):
+            return message
+        case .disks(let disks):
+            if let duplicate = duplicateIdentityRefusal(disk, among: disks) {
+                return duplicate
+            }
         }
         return verifyTarget(disk, infoData: infoData, bootWholes: bootWholeDisks(), liveSerial: liveSerial)
     }
