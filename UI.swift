@@ -311,9 +311,10 @@ private struct AboutView: View {
                             .font(Wordmark.font)
                             .tracking(Wordmark.tracking)
                         Text("Version \(BuildInfo.version)")
-                            .font(.headline)
+                            .font(.headline.weight(.bold))
                         Link("GitHub project page", destination: sourceURL)
                             .font(.callout)
+                            .underline()
                     }
                 }
 
@@ -367,7 +368,6 @@ private struct AboutView: View {
             }
             .padding(.horizontal, 20)
             .padding(.vertical, 12)
-            .background(Color(nsColor: .windowBackgroundColor).opacity(0.6))
         }
         .frame(width: 460)
     }

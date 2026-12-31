@@ -83,6 +83,16 @@ final class UpdateStandardTests: XCTestCase {
         ))
     }
 
+    func testLocalCalendarDayIgnoresUTCDateBoundary() {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(secondsFromGMT: -8 * 3600)!
+        // 2026-12-31 02:30 UTC is still 2026-12-30 in UTC-8.
+        let instant = Date(timeIntervalSince1970: 1_798_684_200)
+        XCTAssertEqual(UpdatePing.localDateString(for: instant, calendar: calendar), "2026-12-30")
+        XCTAssertTrue(UpdatePing.isCountedCheck(savedDate: "2026-12-30", today: "2026-12-31"))
+        XCTAssertFalse(UpdatePing.isCountedCheck(savedDate: "2026-12-30", today: "2026-12-30"))
+    }
+
     func testMissingOrUnreadableSavedDateIsCounted() {
         XCTAssertTrue(UpdatePing.isCountedCheck(savedDate: nil, today: "2026-12-31"))
         XCTAssertTrue(UpdatePing.isCountedCheck(savedDate: "yesterday", today: "2026-12-31"))
