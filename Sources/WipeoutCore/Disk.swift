@@ -213,7 +213,14 @@ struct Disk: Identifiable, Hashable {
 enum DiskScanner {
 
     static func scan() -> [Disk] {
+        liveDiskListing() ?? []
+    }
+
+    /// Live disk list, or nil when `diskutil list` fails or is unreadable.
+    /// A failed listing must not be treated as "no duplicates".
+    static func liveDiskListing() -> [Disk]? {
         let listed = shell("/usr/sbin/diskutil", ["list", "-plist", "physical"])
+        guard listed.status == 0, plist(listed.out) != nil else { return nil }
         let listedAll = shell("/usr/sbin/diskutil", ["list", "-plist"])
         var infoByIdent: [String: Data] = [:]
         if let root = plist(listed.out) {
@@ -272,6 +279,9 @@ enum DiskScanner {
 
     static let duplicateIdentityMessage =
         "Two identical drives are connected with the same serial number. Unplug one, then click Rescan."
+
+    static let listingFailedMessage =
+        "Could not list connected drives. Nothing was erased."
 
     /// Same stable ID, or the same weak serial with the same model and size and no unique UUID.
     static func disksShareStableID(_ a: Disk, _ b: Disk) -> Bool {
@@ -798,7 +808,7 @@ enum DiskScanner {
         if liveSerial.isEmpty {
             liveSerial = hardwareSerial(bsdName: disk.id)
         }
-        if let duplicate = duplicateIdentityRefusal(disk, among: scan()) {
+        if let duplicate = duplicateIdentityRefusal(disk, listing: liveDiskListing()) {
             return duplicate
         }
         return verifyTarget(disk, infoData: infoData, bootWholes: bootWholeDisks(), liveSerial: liveSerial)
@@ -813,6 +823,12 @@ enum DiskScanner {
             return duplicateIdentityMessage
         }
         return nil
+    }
+
+    /// `listing` is nil when the disk list could not be read.
+    static func duplicateIdentityRefusal(_ disk: Disk, listing: [Disk]?) -> String? {
+        guard let listing else { return listingFailedMessage }
+        return duplicateIdentityRefusal(disk, among: listing)
     }
 
     /// Empty or missing identifiers never count as a match. When both sides

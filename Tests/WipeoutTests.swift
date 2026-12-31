@@ -3,6 +3,23 @@ import XCTest
 
 final class WipeoutTests: XCTestCase {
 
+    private func wholeDiskListPlist(_ names: [String]) -> Data {
+        let items = names.map { "        <string>\($0)</string>" }.joined(separator: "\n")
+        let xml = """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+        <plist version="1.0">
+        <dict>
+            <key>WholeDisks</key>
+            <array>
+        \(items)
+            </array>
+        </dict>
+        </plist>
+        """
+        return Data(xml.utf8)
+    }
+
     private func fixture(_ name: String) throws -> Data {
         let url = Bundle.module.url(forResource: name, withExtension: nil, subdirectory: "Fixtures")
             ?? Bundle.module.url(forResource: (name as NSString).deletingPathExtension,
@@ -589,6 +606,7 @@ final class WipeoutTests: XCTestCase {
         let stub = dir.appendingPathComponent("diskutil")
         let swappedPath = dir.appendingPathComponent("swapped.plist")
         try swapped.write(to: swappedPath)
+        try wholeDiskListPlist(["disk4"]).write(to: dir.appendingPathComponent("list.plist"))
         let stubBody = """
         #!/bin/bash
         if [ "$1" = "info" ] && [ "$2" = "-plist" ]; then
@@ -597,6 +615,10 @@ final class WipeoutTests: XCTestCase {
             exit 0
           fi
           exit 1
+        fi
+        if [ "$1" = "list" ] && [ "$2" = "-plist" ]; then
+          cat \(FormatRunner.shellSingleQuoted(dir.appendingPathComponent("list.plist").path))
+          exit 0
         fi
         if [ "$1" = "list" ]; then
           echo "stub list $2"
@@ -1078,6 +1100,7 @@ final class WipeoutTests: XCTestCase {
         let stdinPath = dir.appendingPathComponent("stdin.txt")
         try zeroOutput.write(to: zeroPath, atomically: true, encoding: .utf8)
         try fixture("usb-disk4-swapped-info.plist").write(to: swappedPath)
+        try wholeDiskListPlist(["disk4"]).write(to: dir.appendingPathComponent("list.plist"))
         let stub = dir.appendingPathComponent("diskutil")
         let stubBody = """
         #!/bin/bash
@@ -1102,6 +1125,10 @@ final class WipeoutTests: XCTestCase {
             exit 0
           fi
           exit 1
+        fi
+        if [ "$1" = "list" ] && [ "$2" = "-plist" ]; then
+          cat \(FormatRunner.shellSingleQuoted(dir.appendingPathComponent("list.plist").path))
+          exit 0
         fi
         if [ "$1" = "list" ]; then
           echo "stub list"
@@ -1255,6 +1282,7 @@ final class WipeoutTests: XCTestCase {
 
         let infoPath = dir.appendingPathComponent("disk5.plist")
         try fixture("weak-usb-no-vendor-info.plist").write(to: infoPath)
+        try wholeDiskListPlist(["disk5"]).write(to: dir.appendingPathComponent("list.plist"))
         let stub = dir.appendingPathComponent("diskutil")
         let stubBody = """
         #!/bin/bash
@@ -1264,6 +1292,10 @@ final class WipeoutTests: XCTestCase {
             exit 0
           fi
           exit 1
+        fi
+        if [ "$1" = "list" ] && [ "$2" = "-plist" ]; then
+          cat \(FormatRunner.shellSingleQuoted(dir.appendingPathComponent("list.plist").path))
+          exit 0
         fi
         if [ "$1" = "list" ]; then
           echo "stub list"
@@ -1456,6 +1488,158 @@ final class WipeoutTests: XCTestCase {
         XCTAssertEqual(
             DiskScanner.duplicateIdentityRefusal(selected, among: afterArrival),
             DiskScanner.duplicateIdentityMessage
+        )
+    }
+
+    func testFailedDiskListingRefusesTheDuplicateCheck() throws {
+        let selected = try XCTUnwrap(DiskScanner.disk(
+            from: try fixture("duplicate-strong-disk5-info.plist"),
+            ident: "disk5",
+            volumes: [],
+            bootWholes: []
+        ))
+        XCTAssertEqual(
+            DiskScanner.duplicateIdentityRefusal(selected, listing: nil),
+            DiskScanner.listingFailedMessage
+        )
+        XCTAssertNil(DiskScanner.duplicateIdentityRefusal(selected, listing: [selected]))
+    }
+
+    func testScriptRefusesWhenDiskListingFails() throws {
+        let result = try runDuplicateScript(listMode: .fail)
+        XCTAssertEqual(result.status, 25, "status \(result.status) log:\n\(result.log)")
+        XCTAssertTrue(result.log.contains("could not list connected drives"), result.log)
+        XCTAssertFalse(result.partitioned)
+        XCTAssertFalse(result.zeroed)
+    }
+
+    func testScriptRefusesDuplicateBeforeZeroPassAndPartition() throws {
+        let before = try runDuplicateScript(listMode: .duplicateAlways)
+        XCTAssertEqual(before.status, 25, "status \(before.status) log:\n\(before.log)")
+        XCTAssertTrue(before.log.contains(DiskScanner.duplicateIdentityMessage), before.log)
+        XCTAssertFalse(before.zeroed)
+        XCTAssertFalse(before.partitioned)
+
+        let afterZero = try runDuplicateScript(listMode: .singleThenDuplicate)
+        XCTAssertEqual(afterZero.status, 25, "status \(afterZero.status) log:\n\(afterZero.log)")
+        XCTAssertTrue(afterZero.log.contains(DiskScanner.duplicateIdentityMessage), afterZero.log)
+        XCTAssertTrue(afterZero.zeroed)
+        XCTAssertFalse(afterZero.partitioned)
+
+        let script = FormatRunner.scriptBody()
+        XCTAssertTrue(script.contains("refuse_duplicates"))
+        let zeroRange = try XCTUnwrap(script.range(of: "zeroDisk force"))
+        let partitionRange = try XCTUnwrap(script.range(of: "partitionDisk"))
+        let lastVerifyBeforeZero = script[..<zeroRange.lowerBound].range(of: "verify_target", options: .backwards)
+        let lastVerifyBeforePartition = script[..<partitionRange.lowerBound].range(of: "verify_target", options: .backwards)
+        XCTAssertNotNil(lastVerifyBeforeZero)
+        XCTAssertNotNil(lastVerifyBeforePartition)
+    }
+
+    private enum DuplicateListMode {
+        case fail
+        case duplicateAlways
+        case singleThenDuplicate
+    }
+
+    private func runDuplicateScript(
+        listMode: DuplicateListMode
+    ) throws -> (status: Int32, log: String, partitioned: Bool, zeroed: Bool) {
+        let disk = try XCTUnwrap(DiskScanner.disk(
+            from: try fixture("duplicate-strong-disk5-info.plist"),
+            ident: "disk5",
+            volumes: [],
+            bootWholes: []
+        ))
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("wipeout-dup-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let info5 = dir.appendingPathComponent("disk5.plist")
+        let info6 = dir.appendingPathComponent("disk6.plist")
+        try fixture("duplicate-strong-disk5-info.plist").write(to: info5)
+        try fixture("duplicate-strong-disk6-info.plist").write(to: info6)
+        try wholeDiskListPlist(["disk5"]).write(to: dir.appendingPathComponent("list-one.plist"))
+        try wholeDiskListPlist(["disk5", "disk6"]).write(to: dir.appendingPathComponent("list-two.plist"))
+        let marker = dir.appendingPathComponent("partitioned")
+        let zeroedFlag = dir.appendingPathComponent("zeroed")
+        let stub = dir.appendingPathComponent("diskutil")
+        let listModeValue: String
+        switch listMode {
+        case .fail: listModeValue = "fail"
+        case .duplicateAlways: listModeValue = "duplicate"
+        case .singleThenDuplicate: listModeValue = "later"
+        }
+        let stubBody = """
+        #!/bin/bash
+        if [ "$1" = "info" ] && [ "$2" = "-plist" ]; then
+          if [ "$3" = "/dev/disk5" ] || [ "$3" = "disk5" ]; then
+            cat \(FormatRunner.shellSingleQuoted(info5.path))
+            exit 0
+          fi
+          if [ "$3" = "/dev/disk6" ] || [ "$3" = "disk6" ]; then
+            cat \(FormatRunner.shellSingleQuoted(info6.path))
+            exit 0
+          fi
+          exit 1
+        fi
+        if [ "$1" = "list" ] && [ "$2" = "-plist" ]; then
+          if [ "\(listModeValue)" = "fail" ]; then
+            exit 1
+          fi
+          if [ "\(listModeValue)" = "duplicate" ] || { [ "\(listModeValue)" = "later" ] && [ -f \(FormatRunner.shellSingleQuoted(zeroedFlag.path)) ]; }; then
+            cat \(FormatRunner.shellSingleQuoted(dir.appendingPathComponent("list-two.plist").path))
+          else
+            cat \(FormatRunner.shellSingleQuoted(dir.appendingPathComponent("list-one.plist").path))
+          fi
+          exit 0
+        fi
+        if [ "$1" = "list" ]; then
+          echo "stub list"
+          exit 0
+        fi
+        if [ "$1" = "unmountDisk" ] || [ "$1" = "eraseDisk" ]; then
+          exit 0
+        fi
+        if [ "$1" = "zeroDisk" ]; then
+          cat >/dev/null
+          echo "Finished erase on disk5"
+          touch \(FormatRunner.shellSingleQuoted(zeroedFlag.path))
+          exit 0
+        fi
+        if [ "$1" = "partitionDisk" ]; then
+          echo partitioned > \(FormatRunner.shellSingleQuoted(marker.path))
+          exit 0
+        fi
+        echo "unexpected diskutil $*" >&2
+        exit 1
+        """
+        try stubBody.write(to: stub, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: stub.path)
+
+        let scriptURL = dir.appendingPathComponent("wipeout.sh")
+        let logURL = dir.appendingPathComponent("wipeout.log")
+        try FormatRunner.scriptBody(diskutilPath: stub.path).write(to: scriptURL, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: scriptURL.path)
+
+        var env = FormatRunner.scriptEnvironment(
+            disk: disk,
+            fs: .exfat,
+            volumeName: "USB",
+            dryRun: false,
+            deepWipe: true,
+            scheme: "MBR",
+            logPath: logURL.path
+        )
+        env["PATH"] = dir.path + ":/usr/bin:/bin:/usr/sbin"
+        let result = shell("/bin/bash", [scriptURL.path], environment: env)
+        let log = (try? String(contentsOf: logURL, encoding: .utf8)) ?? ""
+        return (
+            result.status,
+            log,
+            FileManager.default.fileExists(atPath: marker.path),
+            FileManager.default.fileExists(atPath: zeroedFlag.path)
         )
     }
 }

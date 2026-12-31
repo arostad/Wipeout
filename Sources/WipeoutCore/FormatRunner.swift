@@ -396,8 +396,12 @@ final class FormatRunner: ObservableObject {
             emit(.error, "Refused: \(disk.devNode) has no stable identifier (disk UUID, media UUID, or hardware serial).")
             return
         }
-        if disk.isDuplicateIdentity || DiskScanner.duplicateIdentityRefusal(disk, among: DiskScanner.scan()) != nil {
+        if disk.isDuplicateIdentity {
             emit(.error, DiskScanner.duplicateIdentityMessage)
+            return
+        }
+        if let reason = DiskScanner.duplicateIdentityRefusal(disk, listing: DiskScanner.liveDiskListing()) {
+            emit(.error, reason)
             return
         }
         if let reason = DiskScanner.verifyTarget(disk) {
@@ -1036,6 +1040,119 @@ final class FormatRunner: ObservableObject {
           printf '%s' "$ident" | /usr/bin/sed -E 's/s[0-9].*$//'
         }
 
+        usable_serial() {
+          local serial="$1"
+          serial="${serial#"${serial%%[![:space:]]*}"}"
+          serial="${serial%"${serial##*[![:space:]]}"}"
+          case "$serial" in
+            ""|*[!0]*) printf '%s' "$serial" ;;
+            *) printf '' ;;
+          esac
+        }
+
+        is_weak_serial() {
+          local serial="$1" first stripped i len c start end run a b asc desc
+          serial=$(usable_serial "$serial")
+          if [ -z "$serial" ]; then return 0; fi
+          first="${serial:0:1}"
+          stripped="${serial//$first/}"
+          if [ -z "$stripped" ]; then return 0; fi
+          i=0
+          len=${#serial}
+          while [ "$i" -lt "$len" ]; do
+            c="${serial:$i:1}"
+            case "$c" in
+              [0-9])
+                start=$i
+                end=$((i + 1))
+                while [ "$end" -lt "$len" ]; do
+                  c="${serial:$end:1}"
+                  case "$c" in
+                    [0-9]) end=$((end + 1)) ;;
+                    *) break ;;
+                  esac
+                done
+                run=$((end - start))
+                if [ "$run" -ge 6 ]; then
+                  asc=1
+                  desc=1
+                  a=$start
+                  while [ $((a + 1)) -lt "$end" ]; do
+                    b=$((a + 1))
+                    if [ $(( ${serial:$b:1} - ${serial:$a:1} )) -ne 1 ]; then asc=0; fi
+                    if [ $(( ${serial:$a:1} - ${serial:$b:1} )) -ne 1 ]; then desc=0; fi
+                    a=$b
+                  done
+                  if [ "$asc" -eq 1 ] || [ "$desc" -eq 1 ]; then return 0; fi
+                fi
+                i=$end
+                ;;
+              *) i=$((i + 1)) ;;
+            esac
+          done
+          return 1
+        }
+
+        refuse_duplicates() {
+          local list other info i found oserial ouuid omedia_uuid osize omedia
+          if ! list=$("$DISKUTIL" list -plist physical 2>/dev/null); then
+            err "Refused: could not list connected drives. Nothing was erased."
+            exit 25
+          fi
+          if ! printf '%s' "$list" | /usr/bin/plutil -lint - >/dev/null 2>&1; then
+            err "Refused: could not list connected drives. Nothing was erased."
+            exit 25
+          fi
+          found=0
+          i=0
+          while other=$(plist_raw "$list" "WholeDisks.$i"); [ -n "$other" ]; do
+            i=$((i + 1))
+            if [ "$other" = "$NAME" ]; then
+              found=1
+              continue
+            fi
+            if ! info=$("$DISKUTIL" info -plist "/dev/$other" 2>/dev/null); then
+              err "Refused: could not list connected drives. Nothing was erased."
+              exit 25
+            fi
+            ouuid=$(plist_raw "$info" DiskUUID)
+            omedia_uuid=$(plist_raw "$info" MediaUUID)
+            osize=$(plist_raw "$info" Size)
+            if [ -z "$osize" ]; then osize=$(plist_raw "$info" TotalSize); fi
+            omedia=$(plist_raw "$info" MediaName)
+            if [ -z "$omedia" ]; then omedia=$(plist_raw "$info" IORegistryEntryName); fi
+            omedia="${omedia#"${omedia%%[![:space:]]*}"}"
+            omedia="${omedia%"${omedia##*[![:space:]]}"}"
+            oserial=$(plist_raw "$info" SerialNumber)
+            if [ -z "$oserial" ]; then oserial=$(plist_raw "$info" "Serial Number"); fi
+            oserial=$(usable_serial "$oserial")
+            if [ -n "$EXPECT_DISK_UUID" ] && [ -n "$ouuid" ] && [ "$ouuid" = "$EXPECT_DISK_UUID" ]; then
+              err "Two identical drives are connected with the same serial number. Unplug one, then click Rescan."
+              exit 25
+            fi
+            if [ -n "$EXPECT_MEDIA_UUID" ] && [ -n "$omedia_uuid" ] && [ "$omedia_uuid" = "$EXPECT_MEDIA_UUID" ]; then
+              err "Two identical drives are connected with the same serial number. Unplug one, then click Rescan."
+              exit 25
+            fi
+            if [ -n "$EXPECT_SERIAL" ] && [ -n "$oserial" ] && [ "$oserial" = "$EXPECT_SERIAL" ]; then
+              if [ "$EXPECT_WEAK" = "1" ]; then
+                if [ -z "$ouuid" ] && [ -z "$omedia_uuid" ] && is_weak_serial "$oserial" \\
+                  && [ "$osize" = "$SIZE" ] && [ "$omedia" = "$EXPECT_MODEL" ]; then
+                  err "Two identical drives are connected with the same serial number. Unplug one, then click Rescan."
+                  exit 25
+                fi
+              else
+                err "Two identical drives are connected with the same serial number. Unplug one, then click Rescan."
+                exit 25
+              fi
+            fi
+          done
+          if [ "$found" -ne 1 ]; then
+            err "Refused: could not list connected drives. Nothing was erased."
+            exit 25
+          fi
+        }
+
         verify_target() {
           local info uuid media_uuid size media internal removable ejectable protocol root data store boot
           if ! info=$("$DISKUTIL" info -plist "$DISK" 2>/dev/null); then
@@ -1137,6 +1254,7 @@ final class FormatRunner: ObservableObject {
             err "Refused: ${NAME} backs the running system."
             exit 23
           fi
+          refuse_duplicates
         }
 
         echo "=== wipeout $(date '+%Y-%m-%d %H:%M:%S') ($(id -un)) ==="
