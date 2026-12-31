@@ -61,6 +61,7 @@ struct Disk: Identifiable, Hashable {
     let busProtocol: String   // "USB", "Secure Digital", "PCI-Express", ...
     let isInternal: Bool
     let isRemovable: Bool
+    let isEjectable: Bool
     let isSolidState: Bool
     let isBootDisk: Bool
     let volumeNames: [String]
@@ -90,9 +91,19 @@ struct Disk: Identifiable, Hashable {
         return "none"
     }
 
-    /// Internal fixed disks are never formattable. Internal removable media
-    /// (built-in SD reader) is the only allowed internal case.
-    var isInternalFixed: Bool { isInternal && !isRemovable }
+    /// Secure Digital, removable, or ejectable media. The built-in SD reader
+    /// reports Internal true, so these flags are what keep a card eligible.
+    var isDefaultEligibleMedia: Bool {
+        busProtocol.lowercased().contains("secure digital") || isRemovable || isEjectable
+    }
+
+    /// Shown with "Show internal disks" off. External disks stay listed.
+    /// Internal SD, removable, and ejectable media are listed too.
+    var isVisibleByDefault: Bool { !isInternal || isDefaultEligibleMedia }
+
+    /// Internal fixed disks are never formattable. Internal Secure Digital,
+    /// removable, and ejectable media (built-in SD reader) stay allowed.
+    var isInternalFixed: Bool { isInternal && !isDefaultEligibleMedia }
 
     var canWipe: Bool { !isBootDisk && !isInternalFixed && hasStableIdentity }
 
@@ -201,7 +212,7 @@ enum DiskScanner {
         disks: [Disk],
         showInternal: Bool
     ) -> RescanSelection {
-        let visible = disks.filter { showInternal || !$0.isInternal }
+        let visible = disks.filter { showInternal || $0.isVisibleByDefault }
         if previousID.isEmpty {
             let pick = firstWipeableID(in: visible)
             let identity = visible.first(where: { $0.id == pick })?.identityKey ?? ""
@@ -223,7 +234,7 @@ enum DiskScanner {
         disks: [Disk],
         showInternal: Bool
     ) -> RescanSelection {
-        let visible = disks.filter { showInternal || !$0.isInternal }
+        let visible = disks.filter { showInternal || $0.isVisibleByDefault }
         if let current = visible.first(where: { $0.id == previousID }) {
             return RescanSelection(
                 selectedID: current.id,
@@ -302,6 +313,7 @@ enum DiskScanner {
             ?? (d["Removable"] as? Bool)
             ?? (d["RemovableMediaOrExternalDevice"] as? Bool)
             ?? false
+        let ejectable = (d["Ejectable"] as? Bool) ?? false
         let ssd = (d["SolidState"] as? Bool) ?? false
         let media = (d["MediaName"] as? String)
             ?? (d["IORegistryEntryName"] as? String)
@@ -328,6 +340,7 @@ enum DiskScanner {
                     busProtocol: proto,
                     isInternal: isInternal,
                     isRemovable: removable,
+                    isEjectable: ejectable,
                     isSolidState: ssd,
                     isBootDisk: bootWholes.contains(ident),
                     volumeNames: volumes,
@@ -347,6 +360,7 @@ enum DiskScanner {
                     busProtocol: disk.busProtocol,
                     isInternal: disk.isInternal,
                     isRemovable: disk.isRemovable,
+                    isEjectable: disk.isEjectable,
                     isSolidState: disk.isSolidState,
                     isBootDisk: disk.isBootDisk,
                     volumeNames: disk.volumeNames,
@@ -385,21 +399,35 @@ enum DiskScanner {
         return ""
     }
 
+    /// Normalize a diskutil or IORegistry serial. SD Card Characteristics
+    /// publishes Serial Number as an integer; USB serials are strings.
+    static func serialString(_ value: Any?) -> String {
+        if let text = value as? String {
+            return text.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        if let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID() {
+            return String(number.uint64Value)
+        }
+        if let data = value as? Data, !data.isEmpty {
+            return data.map { String(format: "%02x", $0) }.joined()
+        }
+        return ""
+    }
+
     private static func serialProperty(_ service: io_registry_entry_t) -> String? {
         let keys = ["USB Serial Number", "Serial Number", "kUSBSerialNumberString", "Serial"]
         for key in keys {
             if let cf = IORegistryEntryCreateCFProperty(service, key as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue() {
-                if let value = cf as? String {
-                    let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
-                    if !trimmed.isEmpty { return trimmed }
-                }
+                let serial = serialString(cf)
+                if !serial.isEmpty { return serial }
             }
         }
-        if let cf = IORegistryEntryCreateCFProperty(service, "Device Characteristics" as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue(),
-           let dict = cf as? [String: Any],
-           let value = dict["Serial Number"] as? String {
-            let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !trimmed.isEmpty { return trimmed }
+        for dictKey in ["Device Characteristics", "Card Characteristics"] {
+            if let cf = IORegistryEntryCreateCFProperty(service, dictKey as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue(),
+               let dict = cf as? [String: Any] {
+                let serial = serialString(dict["Serial Number"])
+                if !serial.isEmpty { return serial }
+            }
         }
         return nil
     }
@@ -469,6 +497,9 @@ enum DiskScanner {
             ?? (d["Removable"] as? Bool)
             ?? (d["RemovableMediaOrExternalDevice"] as? Bool)
             ?? false
+        let ejectable = (d["Ejectable"] as? Bool) ?? false
+        let proto = ((d["BusProtocol"] as? String) ?? "").trimmingCharacters(in: .whitespaces)
+        let defaultEligible = proto.lowercased().contains("secure digital") || removable || ejectable
 
         if !disk.hasStableIdentity || (diskUUID.isEmpty && mediaUUID.isEmpty && serial.isEmpty) {
             return "\(disk.devNode) has no stable identifier (disk UUID, media UUID, or hardware serial)."
@@ -485,7 +516,7 @@ enum DiskScanner {
         if bootWholes.contains(disk.id) {
             return "\(disk.devNode) backs the running system."
         }
-        if isInternal && !removable {
+        if isInternal && !defaultEligible {
             return "\(disk.devNode) is an internal fixed disk."
         }
         return nil

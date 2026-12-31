@@ -866,7 +866,7 @@ final class FormatRunner: ObservableObject {
         }
 
         verify_target() {
-          local info uuid media_uuid size media internal removable root data store boot
+          local info uuid media_uuid size media internal removable ejectable protocol root data store boot
           if ! info=$("$DISKUTIL" info -plist "$DISK" 2>/dev/null); then
             err "Refused: ${NAME} disappeared before the wipe."
             exit 20
@@ -887,6 +887,8 @@ final class FormatRunner: ObservableObject {
           internal=$(plist_raw "$info" Internal)
           removable=$(plist_raw "$info" RemovableMedia)
           if [ -z "$removable" ]; then removable=$(plist_raw "$info" Removable); fi
+          ejectable=$(plist_raw "$info" Ejectable)
+          protocol=$(plist_raw "$info" BusProtocol)
           if [ -z "$uuid" ] && [ -z "$media_uuid" ] && [ -z "$serial" ]; then
             err "Refused: ${NAME} has no stable identifier (disk UUID, media UUID, or hardware serial)."
             exit 24
@@ -926,7 +928,7 @@ final class FormatRunner: ObservableObject {
             err "Refused: ${NAME} media name changed since it was selected."
             exit 21
           fi
-          if [ "$internal" = "true" ] && [ "$removable" != "true" ]; then
+          if [ "$internal" = "true" ] && [ "$removable" != "true" ] && [ "$ejectable" != "true" ] && [ "$protocol" != "Secure Digital" ]; then
             err "Refused: ${NAME} is an internal fixed disk."
             exit 22
           fi

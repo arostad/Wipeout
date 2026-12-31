@@ -102,6 +102,174 @@ final class WipeoutTests: XCTestCase {
         ))
         XCTAssertTrue(fixed.isInternalFixed)
         XCTAssertFalse(fixed.canWipe)
+        XCTAssertFalse(fixed.isVisibleByDefault)
+        XCTAssertFalse(fixed.isEjectable)
+    }
+
+    func testBuiltinSDReaderIsListedWithToggleOffAndFormattable() throws {
+        let disks = DiskScanner.scan(
+            listPlist: try fixture("builtin-sd-list.plist"),
+            infoPlists: [
+                "disk4": try fixture("builtin-sd-reader-disk4-info.plist"),
+                "disk7": try fixture("internal-fixed-disk7-info.plist"),
+            ],
+            bootMountPlists: []
+        )
+        let visible = disks.filter(\.isVisibleByDefault)
+        XCTAssertEqual(visible.map(\.id), ["disk4"])
+        XCTAssertFalse(visible.contains(where: { $0.id == "disk7" }))
+
+        let sd = try XCTUnwrap(disks.first(where: { $0.id == "disk4" }))
+        XCTAssertTrue(sd.isInternal)
+        XCTAssertTrue(sd.isRemovable)
+        XCTAssertTrue(sd.isEjectable)
+        XCTAssertEqual(sd.busProtocol, "Secure Digital")
+        XCTAssertEqual(sd.mediaName, "Built In SDXC Reader")
+        XCTAssertEqual(sd.category, .sdCard)
+        XCTAssertEqual(sd.volumeNames, ["UNTITLED"])
+        XCTAssertTrue(sd.isVisibleByDefault)
+        XCTAssertFalse(sd.isInternalFixed)
+        XCTAssertFalse(sd.isBootDisk)
+        // Eligibility is no longer the internal-disk block. Wipe still needs a
+        // disk UUID, media UUID, or hardware serial, same as 0.4.20.
+        XCTAssertEqual(sd.canWipe, sd.hasStableIdentity)
+        if sd.hasStableIdentity {
+            XCTAssertNil(DiskScanner.verifyTarget(
+                sd,
+                infoData: try fixture("builtin-sd-reader-disk4-info.plist"),
+                bootWholes: []
+            ))
+        } else {
+            XCTAssertEqual(
+                DiskScanner.verifyTarget(
+                    sd,
+                    infoData: try fixture("builtin-sd-reader-disk4-info.plist"),
+                    bootWholes: []
+                ),
+                "/dev/disk4 has no stable identifier (disk UUID, media UUID, or hardware serial)."
+            )
+        }
+
+        let hiddenPick = DiskScanner.selectionAfterVisibilityChange(
+            previousID: "",
+            previousIdentity: "",
+            disks: disks,
+            showInternal: false
+        )
+        if sd.canWipe {
+            XCTAssertEqual(hiddenPick.selectedID, "disk4")
+        } else {
+            XCTAssertEqual(hiddenPick.selectedID, "")
+        }
+    }
+
+    func testInternalSSDStaysHiddenAndBlocked() throws {
+        let disks = DiskScanner.scan(
+            listPlist: try fixture("builtin-sd-list.plist"),
+            infoPlists: [
+                "disk4": try fixture("builtin-sd-reader-disk4-info.plist"),
+                "disk7": try fixture("internal-fixed-disk7-info.plist"),
+            ],
+            bootMountPlists: []
+        )
+        let ssd = try XCTUnwrap(disks.first(where: { $0.id == "disk7" }))
+        XCTAssertTrue(ssd.isInternal)
+        XCTAssertFalse(ssd.isRemovable)
+        XCTAssertFalse(ssd.isEjectable)
+        XCTAssertTrue(ssd.isInternalFixed)
+        XCTAssertFalse(ssd.isVisibleByDefault)
+        XCTAssertFalse(ssd.canWipe)
+
+        XCTAssertTrue(disks.contains(where: { $0.id == "disk7" }))
+        let shownPick = DiskScanner.selectionAfterVisibilityChange(
+            previousID: "",
+            previousIdentity: "",
+            disks: disks,
+            showInternal: true
+        )
+        XCTAssertNotEqual(shownPick.selectedID, "disk7")
+        if disks.first(where: { $0.id == "disk4" })?.canWipe == true {
+            XCTAssertEqual(shownPick.selectedID, "disk4")
+        } else {
+            XCTAssertEqual(shownPick.selectedID, "")
+        }
+
+        let blocked = DiskScanner.verifyTarget(
+            ssd,
+            infoData: try fixture("internal-fixed-disk7-info.plist"),
+            bootWholes: []
+        )
+        XCTAssertEqual(blocked, "/dev/disk7 is an internal fixed disk.")
+    }
+
+    func testFAT32BuiltinSDCardStableIdentifiers() throws {
+        let whole = try fixture("builtin-sd-fat32-disk4-info.plist")
+        let part = try fixture("builtin-sd-fat32-disk4s1-info.plist")
+        let wholeInfo = try XCTUnwrap(plist(whole))
+        let partInfo = try XCTUnwrap(plist(part))
+
+        XCTAssertNil(wholeInfo["DiskUUID"])
+        XCTAssertNil(wholeInfo["MediaUUID"])
+        XCTAssertNil(wholeInfo["VolumeUUID"])
+        XCTAssertNil(wholeInfo["SerialNumber"])
+        XCTAssertEqual(partInfo["VolumeUUID"] as? String, "83FFC12E-67E1-307F-91AD-E584C2E01E87")
+        XCTAssertEqual(partInfo["FilesystemType"] as? String, "msdos")
+        XCTAssertEqual(partInfo["ParentWholeDisk"] as? String, "disk4")
+
+        let sd = try XCTUnwrap(DiskScanner.disk(
+            from: whole,
+            ident: "disk4",
+            volumes: ["UNTITLED"],
+            bootWholes: []
+        ))
+        XCTAssertTrue(sd.isVisibleByDefault)
+        XCTAssertFalse(sd.isInternalFixed)
+        XCTAssertTrue(sd.diskUUID.isEmpty)
+        XCTAssertTrue(sd.mediaUUID.isEmpty)
+        XCTAssertTrue(sd.serial.isEmpty)
+        XCTAssertFalse(sd.hasStableIdentity)
+        XCTAssertFalse(sd.canWipe)
+        XCTAssertEqual(
+            DiskScanner.verifyTarget(sd, infoData: whole, bootWholes: []),
+            "/dev/disk4 has no stable identifier (disk UUID, media UUID, or hardware serial)."
+        )
+
+        // Built-in slot Card Characteristics publishes Serial Number as an integer.
+        XCTAssertEqual(DiskScanner.serialString(926), "926")
+        XCTAssertEqual(DiskScanner.serialString(NSNumber(value: 926)), "926")
+        let identified = Disk(
+            id: sd.id,
+            mediaName: sd.mediaName,
+            sizeBytes: sd.sizeBytes,
+            busProtocol: sd.busProtocol,
+            isInternal: sd.isInternal,
+            isRemovable: sd.isRemovable,
+            isEjectable: sd.isEjectable,
+            isSolidState: sd.isSolidState,
+            isBootDisk: sd.isBootDisk,
+            volumeNames: sd.volumeNames,
+            category: sd.category,
+            diskUUID: sd.diskUUID,
+            mediaUUID: sd.mediaUUID,
+            serial: DiskScanner.serialString(926)
+        )
+        XCTAssertTrue(identified.hasStableIdentity)
+        XCTAssertTrue(identified.canWipe)
+        XCTAssertNil(DiskScanner.verifyTarget(
+            identified,
+            infoData: whole,
+            bootWholes: [],
+            liveSerial: "926"
+        ))
+        XCTAssertEqual(
+            DiskScanner.verifyTarget(
+                identified,
+                infoData: whole,
+                bootWholes: [],
+                liveSerial: "927"
+            ),
+            "/dev/disk4 is not the same device that was selected."
+        )
     }
 
     func testLabelSanitizing() {

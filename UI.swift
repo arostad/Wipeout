@@ -444,7 +444,7 @@ struct ContentView: View {
     }
 
     private var visibleDisks: [Disk] {
-        disks.filter { showInternal || !$0.isInternal }
+        disks.filter { showInternal || $0.isVisibleByDefault }
     }
 
     private var selected: Disk? {
@@ -915,7 +915,7 @@ struct ContentView: View {
         runner.refreshNTFSSupport()
         let found = DiskScanner.scan()
         disks = found
-        let visible = found.filter { showInternal || !$0.isInternal }
+        let visible = found.filter { showInternal || $0.isVisibleByDefault }
         if selectedID.isEmpty {
             selectedIdentity = ""
             return
