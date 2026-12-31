@@ -14,7 +14,7 @@ App created by [Andy Rostad](https://github.com/arostad).  Released under the [M
 - **UEFI shell sticks** — Formats FAT32 and stages `EFI/BOOT/BOOTX64.EFI` plus an `Update/` folder for BIOS payloads. Secure Boot usually needs to be off.
 - **Deep wipe** — Optionally zeros the disk before formatting.
 - **Dry run** — Prints the full plan without touching the disk.
-- **No password prompt** — Formats, including deep wipe, run as you and do not ask for an administrator password on external drives. Full Disk Access is not needed. The administrator prompt appears only if macOS refuses a diskutil step for lack of permission, and then the format is retried once as administrator.
+- **No password prompt** — Formats, including deep wipe, run as you and do not ask for an administrator password on external drives. Full Disk Access is not needed. The administrator prompt appears only if macOS refuses a diskutil step for lack of permission, or if diskutil reports it couldn't open the device, and then the format is retried once as administrator.
 - **Live console** — Plain-English steps, color-coded by severity, with the raw `diskutil` output a click away.
 - **Eject when done** — After a successful format, the button turns into Eject.
 - **Built-in safeguards** — Blocks the Mac's boot disk and every internal fixed disk. SD cards, including a card in the built-in reader, and other removable or ejectable media are listed by default. Show internal disks can reveal remaining internal disks, but those cannot be formatted.

@@ -465,7 +465,7 @@ final class FormatRunner: ObservableObject {
         if dryRun {
             emit(.info, "Dry run: nothing will be written, and no password is requested.")
         } else {
-            emit(.info, "This format runs as you. External drives do not need an administrator password or Full Disk Access. A password is requested only if macOS refuses a diskutil step for lack of permission.")
+            emit(.info, "This format runs as you. External drives do not need an administrator password or Full Disk Access. A password is requested only if macOS refuses a diskutil step for lack of permission, or if diskutil reports it couldn't open the device.")
         }
         runAttempt()
     }
@@ -665,7 +665,7 @@ final class FormatRunner: ObservableObject {
         guard var j = job else { return }
 
         if status != 0 && !j.elevated && !j.dryRun && permissionFailure(since: j.attemptStartOffset, stderr: stderr) {
-            emit(.warning, "macOS needs administrator approval for this drive. Asking for your password once to finish.")
+            emit(.warning, "macOS refused this diskutil step, or reported it couldn't open the device. Asking for your password once to finish.")
             j.elevated = true
             job = j
             runAttempt()
