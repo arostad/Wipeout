@@ -502,7 +502,7 @@ struct ContentView: View {
 
                 if let d = selected {
                     if d.isBootDisk {
-                        Text("** SYSTEM DISK **")
+                        Text(Disk.systemDiskLabel)
                             .font(.caption).bold()
                             .foregroundColor(.wipeoutError)
                     }

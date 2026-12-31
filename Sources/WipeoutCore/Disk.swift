@@ -123,9 +123,12 @@ struct Disk: Identifiable, Hashable {
         return volumeNames.joined(separator: ", ")
     }
 
+    /// Same picker prefix used for the internal boot disk and for a bootable SD card.
+    static let systemDiskLabel = "** SYSTEM DISK **"
+
     var menuLabel: String {
         let body = "\(category.title) · \(id) · \(sizeString) · \(mediaName) [\(volumeSummary)]"
-        if isBootDisk { return "** SYSTEM DISK ** · \(body)" }
+        if isBootDisk { return "\(Self.systemDiskLabel) · \(body)" }
         return body
     }
 
