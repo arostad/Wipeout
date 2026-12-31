@@ -164,24 +164,35 @@ final class UpdateStandardTests: XCTestCase {
 
     func testFreshInstallChecksForUpdatesAtLaunch() {
         XCTAssertNil(defaults.object(forKey: UpdateLaunchPreference.key))
-        XCTAssertTrue(UpdateLaunchPreference.isEnabled(defaults: defaults))
+        XCTAssertTrue(UpdateLaunchPreference.shouldCheckAtLaunch(
+            defaults: defaults,
+            skipUpdatePing: false
+        ))
     }
 
     func testOptedOutChoiceStaysOffAfterUpgrade() {
         defaults.set(false, forKey: UpdateLaunchPreference.key)
-        UpdateLaunchPreference.applyUpgrade(defaults: defaults)
-        XCTAssertFalse(UpdateLaunchPreference.isEnabled(defaults: defaults))
+        // An upgrade replaces the app bundle and relaunches. Launch reads the
+        // same UserDefaults key the checkbox writes.
+        XCTAssertFalse(UpdateLaunchPreference.shouldCheckAtLaunch(
+            defaults: defaults,
+            skipUpdatePing: false
+        ))
         XCTAssertEqual(defaults.object(forKey: UpdateLaunchPreference.key) as? Bool, false)
     }
 
     func testSilentUpgradeLeavesLaunchCheckSettingUnchanged() {
         defaults.set(true, forKey: UpdateLaunchPreference.key)
-        UpdateLaunchPreference.applyUpgrade(defaults: defaults)
-        XCTAssertTrue(UpdateLaunchPreference.isEnabled(defaults: defaults))
+        XCTAssertTrue(UpdateLaunchPreference.shouldCheckAtLaunch(
+            defaults: defaults,
+            skipUpdatePing: false
+        ))
 
         defaults.set(false, forKey: UpdateLaunchPreference.key)
-        UpdateLaunchPreference.applyUpgrade(defaults: defaults)
-        XCTAssertFalse(UpdateLaunchPreference.isEnabled(defaults: defaults))
+        XCTAssertFalse(UpdateLaunchPreference.shouldCheckAtLaunch(
+            defaults: defaults,
+            skipUpdatePing: false
+        ))
     }
 
     private actor UpdateURLLog {

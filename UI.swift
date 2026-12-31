@@ -116,7 +116,7 @@ private struct LabeledRow<Content: View>: View {
 }
 
 /// UserDefaults key for "Check for updates at launch". Defaults to on.
-let checkUpdatesAtLaunchKey = "checkForUpdatesAtLaunch"
+let checkUpdatesAtLaunchKey = UpdateLaunchPreference.key
 
 /// Shared install state for the main-window update popover and the About window.
 @MainActor
@@ -428,7 +428,6 @@ struct ContentView: View {
     @State private var showingUpdatePopover = false
     @State private var updateMessage = ""
     @State private var showDetails = false
-    @AppStorage(checkUpdatesAtLaunchKey) private var checkAtLaunch = true
 
     /// Everything that defines a format job. Changing any of it drops the Eject state.
     private var settingsKey: String {
@@ -873,9 +872,11 @@ struct ContentView: View {
     private func checkForUpdatesOnce() {
         guard !didCheckForUpdates else { return }
         didCheckForUpdates = true
-        guard checkAtLaunch else { return }
         // Automated runs set WIPEOUT_SKIP_UPDATE_PING=1 and leave launch checks off.
-        guard !UpdateChecker.skipUpdatePing else { return }
+        guard UpdateLaunchPreference.shouldCheckAtLaunch(
+            defaults: .standard,
+            skipUpdatePing: UpdateChecker.skipUpdatePing
+        ) else { return }
         Task {
             let info = await UpdateChecker.check()
             if info.isNewer {

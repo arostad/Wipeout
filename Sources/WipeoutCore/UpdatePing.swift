@@ -201,6 +201,7 @@ actor UpdateCheckCoalescer {
 }
 
 /// Launch-check preference. A missing value means a fresh install, which stays checked.
+/// Upgrades replace the app bundle and leave this UserDefaults key unchanged.
 enum UpdateLaunchPreference {
     static let key = "checkForUpdatesAtLaunch"
 
@@ -209,8 +210,10 @@ enum UpdateLaunchPreference {
         return defaults.bool(forKey: key)
     }
 
-    /// Silent and in-app upgrades leave the saved choice unchanged.
-    static func applyUpgrade(defaults: UserDefaults) {
-        _ = defaults.object(forKey: key)
+    /// Production launch decision. The checkbox and the next launch after an
+    /// upgrade both read this same saved preference.
+    static func shouldCheckAtLaunch(defaults: UserDefaults, skipUpdatePing: Bool) -> Bool {
+        guard !skipUpdatePing else { return false }
+        return isEnabled(defaults: defaults)
     }
 }
