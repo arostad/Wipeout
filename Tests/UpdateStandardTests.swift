@@ -113,6 +113,28 @@ final class UpdateStandardTests: XCTestCase {
         XCTAssertTrue(UpdatePing.userAgent.hasPrefix("Wipeout"))
     }
 
+    func testFreshInstallChecksForUpdatesAtLaunch() {
+        XCTAssertNil(defaults.object(forKey: UpdateLaunchPreference.key))
+        XCTAssertTrue(UpdateLaunchPreference.isEnabled(defaults: defaults))
+    }
+
+    func testOptedOutChoiceStaysOffAfterUpgrade() {
+        defaults.set(false, forKey: UpdateLaunchPreference.key)
+        UpdateLaunchPreference.applyUpgrade(defaults: defaults)
+        XCTAssertFalse(UpdateLaunchPreference.isEnabled(defaults: defaults))
+        XCTAssertEqual(defaults.object(forKey: UpdateLaunchPreference.key) as? Bool, false)
+    }
+
+    func testSilentUpgradeLeavesLaunchCheckSettingUnchanged() {
+        defaults.set(true, forKey: UpdateLaunchPreference.key)
+        UpdateLaunchPreference.applyUpgrade(defaults: defaults)
+        XCTAssertTrue(UpdateLaunchPreference.isEnabled(defaults: defaults))
+
+        defaults.set(false, forKey: UpdateLaunchPreference.key)
+        UpdateLaunchPreference.applyUpgrade(defaults: defaults)
+        XCTAssertFalse(UpdateLaunchPreference.isEnabled(defaults: defaults))
+    }
+
     private func query(_ url: URL, _ name: String) -> String? {
         URLComponents(url: url, resolvingAgainstBaseURL: false)?
             .queryItems?
