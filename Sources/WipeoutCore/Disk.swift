@@ -410,14 +410,48 @@ enum DiskScanner {
         return ""
     }
 
-    /// Walk IORegistry from the BSD media node to the first hardware serial.
+    /// One IORegistry node on the path from a BSD disk toward the root.
+    struct RegistrySerialNode: Equatable {
+        /// True on the SD card node that publishes Card Characteristics.
+        var hasCardCharacteristics: Bool
+        /// Serial read from this node only.
+        var serial: String
+    }
+
+    /// Walk IORegistry from the BSD media node. For an SD card, stop at the
+    /// first node with Card Characteristics and take the serial only from that
+    /// node. A serial on the reader or controller is shared by every card in
+    /// the slot, so it is never used. USB and other disks still use the first
+    /// hardware serial on the path.
     static func hardwareSerial(bsdName: String) -> String {
-        guard let matching = IOBSDNameMatching(kIOMainPortDefault, 0, bsdName) else { return "" }
+        serialFromRegistryNodes(registrySerialNodes(bsdName: bsdName))
+    }
+
+    /// Pure CID / hardware-serial choice over a recorded registry walk.
+    /// Nodes are ordered from the BSD media node toward the root.
+    static func serialFromRegistryNodes(_ nodes: [RegistrySerialNode]) -> String {
+        if let card = nodes.first(where: { $0.hasCardCharacteristics }) {
+            return card.serial
+        }
+        for node in nodes where !node.serial.isEmpty {
+            return node.serial
+        }
+        return ""
+    }
+
+    static func registrySerialNodes(bsdName: String) -> [RegistrySerialNode] {
+        guard let matching = IOBSDNameMatching(kIOMainPortDefault, 0, bsdName) else { return [] }
         var service = IOServiceGetMatchingService(kIOMainPortDefault, matching)
+        var nodes: [RegistrySerialNode] = []
         while service != 0 {
-            if let serial = serialProperty(service) {
+            let card = cardCharacteristicsSerial(service)
+            nodes.append(RegistrySerialNode(
+                hasCardCharacteristics: card.found,
+                serial: card.found ? card.serial : (serialProperty(service) ?? "")
+            ))
+            if card.found {
                 IOObjectRelease(service)
-                return serial
+                break
             }
             var parent: io_registry_entry_t = 0
             let kr = IORegistryEntryGetParentEntry(service, kIOServicePlane, &parent)
@@ -425,7 +459,23 @@ enum DiskScanner {
             if kr != KERN_SUCCESS { break }
             service = parent
         }
-        return ""
+        return nodes
+    }
+
+    /// Serial published on the SD card node itself. `found` is true when the
+    /// node has Card Characteristics, even if that dictionary has no serial.
+    private static func cardCharacteristicsSerial(_ service: io_registry_entry_t) -> (found: Bool, serial: String) {
+        guard let cf = IORegistryEntryCreateCFProperty(service, "Card Characteristics" as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue(),
+              let dict = cf as? [String: Any] else {
+            return (false, "")
+        }
+        let fromCard = serialString(dict["Serial Number"])
+        if !fromCard.isEmpty { return (true, fromCard) }
+        if let cfSerial = IORegistryEntryCreateCFProperty(service, "Serial Number" as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue() {
+            let fromNode = serialString(cfSerial)
+            if !fromNode.isEmpty { return (true, fromNode) }
+        }
+        return (true, "")
     }
 
     /// Normalize a diskutil or IORegistry serial. SD Card Characteristics
@@ -451,12 +501,10 @@ enum DiskScanner {
                 if !serial.isEmpty { return serial }
             }
         }
-        for dictKey in ["Device Characteristics", "Card Characteristics"] {
-            if let cf = IORegistryEntryCreateCFProperty(service, dictKey as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue(),
-               let dict = cf as? [String: Any] {
-                let serial = serialString(dict["Serial Number"])
-                if !serial.isEmpty { return serial }
-            }
+        if let cf = IORegistryEntryCreateCFProperty(service, "Device Characteristics" as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue(),
+           let dict = cf as? [String: Any] {
+            let serial = serialString(dict["Serial Number"])
+            if !serial.isEmpty { return serial }
         }
         return nil
     }
