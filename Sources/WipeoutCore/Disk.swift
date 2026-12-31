@@ -613,25 +613,51 @@ enum DiskScanner {
         var serial: String
     }
 
-    /// Walk IORegistry from the BSD media node. For an SD card, stop at the
-    /// first node with Card Characteristics and take the serial only from that
-    /// node. A serial on the reader or controller is shared by every card in
-    /// the slot, so it is never used. USB and other disks still use the first
-    /// hardware serial on the path.
+    /// Walk IORegistry from the BSD media node. An SD card uses only the Card
+    /// Characteristics serial. If that node is missing, the serial is empty and
+    /// a parent serial is never used. USB disks still use the first hardware
+    /// serial on the path.
     static func hardwareSerial(bsdName: String) -> String {
-        serialFromRegistryNodes(registrySerialNodes(bsdName: bsdName))
+        let nodes = registrySerialNodes(bsdName: bsdName)
+        if nodes.contains(where: { $0.hasCardCharacteristics }) || registryPathLooksLikeSD(bsdName: bsdName) {
+            return serialFromRegistryNodes(nodes)
+        }
+        return firstSerialOnRegistryPath(nodes)
     }
 
-    /// Pure CID / hardware-serial choice over a recorded registry walk.
-    /// Nodes are ordered from the BSD media node toward the root.
+    /// SD serial choice. With no Card Characteristics node, return no serial
+    /// and never fall back to a parent.
     static func serialFromRegistryNodes(_ nodes: [RegistrySerialNode]) -> String {
-        if nodes.contains(where: { $0.hasCardCharacteristics }) {
-            return cidSerialFromRegistryNodes(nodes)
-        }
+        cidSerialFromRegistryNodes(nodes)
+    }
+
+    /// USB and other non-SD disks may take the first usable serial on the path.
+    static func firstSerialOnRegistryPath(_ nodes: [RegistrySerialNode]) -> String {
         for node in nodes where isUsableSerial(node.serial) {
             return node.serial
         }
         return ""
+    }
+
+    private static func registryPathLooksLikeSD(bsdName: String) -> Bool {
+        guard let matching = IOBSDNameMatching(kIOMainPortDefault, 0, bsdName) else { return false }
+        var service = IOServiceGetMatchingService(kIOMainPortDefault, matching)
+        while service != 0 {
+            if let cf = IORegistryEntryCreateCFProperty(service, "IOClass" as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue(),
+               let name = cf as? String {
+                let lower = name.lowercased()
+                if lower.contains("sdxc") || lower.contains("sdcard") || lower.contains("secure digital") {
+                    IOObjectRelease(service)
+                    return true
+                }
+            }
+            var parent: io_registry_entry_t = 0
+            let kr = IORegistryEntryGetParentEntry(service, kIOServicePlane, &parent)
+            IOObjectRelease(service)
+            if kr != KERN_SUCCESS { break }
+            service = parent
+        }
+        return false
     }
 
     /// SD CID serial only. Empty when the card node is missing, or when that

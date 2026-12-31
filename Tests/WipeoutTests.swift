@@ -828,6 +828,20 @@ final class WipeoutTests: XCTestCase {
             .init(hasCardCharacteristics: false, serial: "READER-SERIAL"),
         ])
         XCTAssertEqual(missing, "")
+        XCTAssertEqual(
+            DiskScanner.serialFromRegistryNodes([
+                .init(hasCardCharacteristics: false, serial: ""),
+                .init(hasCardCharacteristics: false, serial: "READER-SERIAL"),
+            ]),
+            ""
+        )
+        XCTAssertEqual(
+            DiskScanner.firstSerialOnRegistryPath([
+                .init(hasCardCharacteristics: false, serial: ""),
+                .init(hasCardCharacteristics: false, serial: "USBSTICKSERIAL01"),
+            ]),
+            "USBSTICKSERIAL01"
+        )
 
         let zeroCard = Disk(
             id: "disk4",
