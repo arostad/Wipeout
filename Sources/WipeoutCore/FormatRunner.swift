@@ -702,6 +702,16 @@ final class FormatRunner: ObservableObject {
         }
     }
 
+    /// A zero pass counts as finished only when diskutil exits 0, does not say
+    /// it was canceled, and prints the completion line. Exit 0 alone is not enough:
+    /// a canceled `zeroDisk` also exits 0.
+    static func zeroPassSucceeded(exitCode: Int32, output: String) -> Bool {
+        if exitCode != 0 { return false }
+        let lower = output.lowercased()
+        if lower.contains("canceled") || lower.contains("cancelled") { return false }
+        return lower.contains("finished erase")
+    }
+
     /// True when this attempt's output looks like macOS refused for lack of privilege.
     private func permissionFailure(since offset: UInt64, stderr: String) -> Bool {
         var text = stderr
@@ -1090,10 +1100,46 @@ final class FormatRunner: ObservableObject {
         if [ "$DEEP" -eq 1 ]; then
           step "Writing zeros to all ${MB} MiB (this takes a while)…"
           verify_target
-          run diskutil zeroDisk force "$DISK"
-          if [ $? -ne 0 ] && [ "$DRY" -eq 0 ]; then
-            err "Deep wipe (zeroDisk) failed."
-            exit 11
+          echo "@@CMD diskutil zeroDisk force $DISK"
+          if [ "$DRY" -eq 0 ]; then
+            ZERO_LOG=$(/usr/bin/mktemp /tmp/wipeout-zero.XXXXXX)
+            ZERO_START=$(/bin/date +%s)
+            # zeroDisk still asks "Proceed? (y/N)" even with force, and a closed
+            # stdin cancels the erase while diskutil still exits 0.
+            printf 'y\n' | "$DISKUTIL" zeroDisk force "$DISK" >"$ZERO_LOG" 2>&1 &
+            ZERO_PID=$!
+            while /bin/kill -0 "$ZERO_PID" 2>/dev/null; do
+              /bin/sleep 2
+              if /bin/kill -0 "$ZERO_PID" 2>/dev/null; then
+                ZERO_NOW=$(/bin/date +%s)
+                info "Zero pass still running, $((ZERO_NOW - ZERO_START))s elapsed…"
+              fi
+            done
+            wait "$ZERO_PID"
+            ZERO_STATUS=$?
+            /bin/cat "$ZERO_LOG"
+            ZERO_NOW=$(/bin/date +%s)
+            info "Zero pass ended after $((ZERO_NOW - ZERO_START))s."
+            ZERO_OUT=$(/bin/cat "$ZERO_LOG")
+            /bin/rm -f "$ZERO_LOG"
+            ZERO_LOWER=$(printf '%s' "$ZERO_OUT" | /usr/bin/tr '[:upper:]' '[:lower:]')
+            if [ "$ZERO_STATUS" -ne 0 ]; then
+              err "Deep wipe (zeroDisk) failed."
+              exit 11
+            fi
+            case "$ZERO_LOWER" in
+              *canceled*|*cancelled*)
+                err "Deep wipe was canceled. The disk was not zeroed."
+                exit 11
+                ;;
+            esac
+            case "$ZERO_OUT" in
+              *"Finished erase"*) ;;
+              *)
+                err "Deep wipe did not finish. The disk was not confirmed zeroed."
+                exit 11
+                ;;
+            esac
           fi
         fi
 

@@ -896,6 +896,104 @@ final class WipeoutTests: XCTestCase {
         XCTAssertEqual(stillSelected.selectedID, "disk5")
     }
 
+    func testZeroPassRejectsCanceledOutputAndAcceptsFinishedOutput() {
+        let canceled = "Proceed? (y/N) Forced zeroDisk canceled\n"
+        let finished = """
+        Proceed? (y/N) Started erase on disk12 (WIPEZERO2)
+        Finished erase on disk12 (WIPEZERO2)
+
+        """
+        XCTAssertFalse(FormatRunner.zeroPassSucceeded(exitCode: 0, output: canceled))
+        XCTAssertFalse(FormatRunner.zeroPassSucceeded(exitCode: 0, output: "Proceed? (y/N) Forced zeroDisk cancelled\n"))
+        XCTAssertFalse(FormatRunner.zeroPassSucceeded(exitCode: 1, output: finished))
+        XCTAssertFalse(FormatRunner.zeroPassSucceeded(exitCode: 0, output: "Started erase on disk12\n"))
+        XCTAssertTrue(FormatRunner.zeroPassSucceeded(exitCode: 0, output: finished))
+    }
+
+    func testDeepWipeScriptStopsWhenZeroDiskCancelsAndContinuesWhenItFinishes() throws {
+        let canceled = try runDeepWipeScript(zeroOutput: "Proceed? (y/N) Forced zeroDisk canceled\n", zeroStatus: 0)
+        XCTAssertEqual(canceled.status, 11, canceled.log)
+        XCTAssertTrue(canceled.log.contains("Deep wipe was canceled"), canceled.log)
+        XCTAssertFalse(canceled.partitioned, canceled.log)
+        XCTAssertFalse(canceled.log.contains("Drive ready"), canceled.log)
+
+        let finished = try runDeepWipeScript(
+            zeroOutput: "Proceed? (y/N) Started erase on disk4 (UNTITLED)\nFinished erase on disk4 (UNTITLED)\n",
+            zeroStatus: 0
+        )
+        XCTAssertEqual(finished.status, 0, finished.log)
+        XCTAssertTrue(finished.partitioned, finished.log)
+        XCTAssertFalse(finished.log.contains("was canceled"), finished.log)
+    }
+
+    private func runDeepWipeScript(zeroOutput: String, zeroStatus: Int32) throws -> (status: Int32, log: String, partitioned: Bool) {
+        let disk = try XCTUnwrap(DiskScanner.disk(
+            from: try fixture("usb-disk4-info.plist"),
+            ident: "disk4",
+            volumes: [],
+            bootWholes: []
+        ))
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("wipeout-zero-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let infoPath = dir.appendingPathComponent("disk4.plist")
+        try fixture("usb-disk4-info.plist").write(to: infoPath)
+        let marker = dir.appendingPathComponent("partitioned")
+        let zeroPath = dir.appendingPathComponent("zero.txt")
+        try zeroOutput.write(to: zeroPath, atomically: true, encoding: .utf8)
+        let stub = dir.appendingPathComponent("diskutil")
+        let stubBody = """
+        #!/bin/bash
+        if [ "$1" = "info" ] && [ "$2" = "-plist" ]; then
+          if [ "$3" = "/dev/disk4" ] || [ "$3" = "disk4" ]; then
+            cat \(FormatRunner.shellSingleQuoted(infoPath.path))
+            exit 0
+          fi
+          exit 1
+        fi
+        if [ "$1" = "list" ]; then
+          echo "stub list"
+          exit 0
+        fi
+        if [ "$1" = "unmountDisk" ] || [ "$1" = "eraseDisk" ]; then
+          exit 0
+        fi
+        if [ "$1" = "zeroDisk" ]; then
+          cat \(FormatRunner.shellSingleQuoted(zeroPath.path))
+          exit \(zeroStatus)
+        fi
+        if [ "$1" = "partitionDisk" ]; then
+          echo partitioned > \(FormatRunner.shellSingleQuoted(marker.path))
+          exit 0
+        fi
+        echo "unexpected diskutil $*" >&2
+        exit 1
+        """
+        try stubBody.write(to: stub, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: stub.path)
+
+        let scriptURL = dir.appendingPathComponent("wipeout.sh")
+        let logURL = dir.appendingPathComponent("wipeout.log")
+        try FormatRunner.scriptBody(diskutilPath: stub.path).write(to: scriptURL, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: scriptURL.path)
+
+        var env = FormatRunner.scriptEnvironment(
+            disk: disk,
+            fs: .exfat,
+            volumeName: "USB",
+            dryRun: false,
+            deepWipe: true,
+            scheme: "MBR",
+            logPath: logURL.path
+        )
+        env["PATH"] = dir.path + ":/usr/bin:/bin:/usr/sbin"
+        let result = shell("/bin/bash", [scriptURL.path], environment: env)
+        let log = (try? String(contentsOf: logURL, encoding: .utf8)) ?? ""
+        return (result.status, log, FileManager.default.fileExists(atPath: marker.path))
+    }
+
     func testEjectTreatsDiskVanishingMidEjectAsEjected() {
         XCTAssertEqual(
             FormatRunner.ejectResolution(exitOK: false, diskPresent: false, blocker: "mds"),
