@@ -725,6 +725,34 @@ final class WipeoutTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: helperURL.path))
     }
 
+    func testCleanupRemovesTheEraseStartedFlagAfterTheJobEnds() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("wipeout-x1-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let scriptURL = dir.appendingPathComponent("wipeout-job.sh")
+        let envURL = dir.appendingPathComponent("wipeout-job.env")
+        let helperURL = dir.appendingPathComponent("wipeout-id")
+        let logURL = dir.appendingPathComponent("wipeout.log")
+        let flag = FormatRunner.eraseStartedFlagURL(logPath: logURL.path)
+        try "script".write(to: scriptURL, atomically: true, encoding: .utf8)
+        try "env".write(to: envURL, atomically: true, encoding: .utf8)
+        try "helper".write(to: helperURL, atomically: true, encoding: .utf8)
+        try "log".write(to: logURL, atomically: true, encoding: .utf8)
+        try Data().write(to: flag)
+
+        FormatRunner.removeStagedJobFiles(scriptURL: scriptURL, envURL: envURL, helperURL: helperURL)
+        XCTAssertTrue(
+            FileManager.default.fileExists(atPath: flag.path),
+            "The erase-started flag must remain between the first attempt and the elevated retry."
+        )
+
+        FormatRunner.removeEraseStartedFlag(logPath: logURL.path)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: flag.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: logURL.path))
+    }
+
     func testEligibilityFlagsIndependently() throws {
         let sdOnly = try parsedDisk(protocolName: "Secure Digital", removable: false, ejectable: false)
         XCTAssertTrue(sdOnly.isDefaultEligibleMedia)

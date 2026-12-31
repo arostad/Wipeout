@@ -776,18 +776,30 @@ final class FormatRunner: ObservableObject {
     private func cleanupJob() {
         if let j = job {
             FormatRunner.removeStagedJobFiles(scriptURL: j.scriptURL, envURL: j.envURL, helperURL: j.helperURL)
+            if let logPath = j.environment["WIPEOUT_LOG"] {
+                FormatRunner.removeEraseStartedFlag(logPath: logPath)
+            }
+        } else if let logURL {
+            FormatRunner.removeEraseStartedFlag(logPath: logURL.path)
         }
         job = nil
         isRunning = false
     }
 
     /// Remove the staged script, env sidecar, and serial helper for one job.
+    /// The erase-started flag stays until `cleanupJob`, so the elevated retry
+    /// can still see that the disk may already be partly erased.
     static func removeStagedJobFiles(scriptURL: URL, envURL: URL, helperURL: URL?) {
         try? FileManager.default.removeItem(at: scriptURL)
         try? FileManager.default.removeItem(at: envURL)
         if let helperURL {
             try? FileManager.default.removeItem(at: helperURL)
         }
+    }
+
+    /// Delete the erase-started sidecar after the job has fully ended.
+    static func removeEraseStartedFlag(logPath: String) {
+        try? FileManager.default.removeItem(at: eraseStartedFlagURL(logPath: logPath))
     }
 
     /// Sidecar written when a destructive step begins, so the elevated retry
