@@ -736,14 +736,30 @@ final class FormatRunner: ObservableObject {
         }
     }
 
-    /// A zero pass counts as finished only when diskutil exits 0, does not say
-    /// it was canceled, and prints the completion line. Exit 0 alone is not enough:
-    /// a canceled `zeroDisk` also exits 0.
-    static func zeroPassSucceeded(exitCode: Int32, output: String) -> Bool {
+    /// A zero pass counts as finished only when diskutil exits 0, does not print
+    /// the zeroDisk cancel line, and prints `Finished erase on` the actual target.
+    /// A volume name that merely contains "canceled" does not fail the pass.
+    static func zeroPassSucceeded(exitCode: Int32, output: String, target: String) -> Bool {
         if exitCode != 0 { return false }
         let lower = output.lowercased()
-        if lower.contains("canceled") || lower.contains("cancelled") { return false }
-        return lower.contains("finished erase")
+        if lower.contains("forced zerodisk canceled") || lower.contains("forced zerodisk cancelled") {
+            return false
+        }
+        let name = target.hasPrefix("/dev/") ? String(target.dropFirst(5)) : target
+        for line in output.split(whereSeparator: \.isNewline) {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if finishedEraseLine(trimmed, disk: name) { return true }
+        }
+        return false
+    }
+
+    static func finishedEraseLine(_ line: String, disk: String) -> Bool {
+        let prefixes = ["Finished erase on \(disk)", "Finished erase on /dev/\(disk)"]
+        for prefix in prefixes {
+            if line == prefix { return true }
+            if line.hasPrefix(prefix + " ") || line.hasPrefix(prefix + "(") { return true }
+        }
+        return false
     }
 
     /// True when this attempt's output looks like macOS refused for lack of privilege.
@@ -1156,11 +1172,15 @@ final class FormatRunner: ObservableObject {
             # stdin cancels the erase while diskutil still exits 0.
             printf 'y\n' | "$DISKUTIL" zeroDisk force "$DISK" >"$ZERO_LOG" 2>&1 &
             ZERO_PID=$!
+            ZERO_LAST_NOTE=$ZERO_START
             while /bin/kill -0 "$ZERO_PID" 2>/dev/null; do
-              /bin/sleep 2
+              /bin/sleep 0.2
               if /bin/kill -0 "$ZERO_PID" 2>/dev/null; then
                 ZERO_NOW=$(/bin/date +%s)
-                info "Zero pass still running, $((ZERO_NOW - ZERO_START))s elapsed…"
+                if [ $((ZERO_NOW - ZERO_LAST_NOTE)) -ge 2 ]; then
+                  ZERO_LAST_NOTE=$ZERO_NOW
+                  info "Zero pass still running, $((ZERO_NOW - ZERO_START))s elapsed…"
+                fi
               fi
             done
             wait "$ZERO_PID"
@@ -1176,18 +1196,23 @@ final class FormatRunner: ObservableObject {
               exit 11
             fi
             case "$ZERO_LOWER" in
-              *canceled*|*cancelled*)
+              *"forced zerodisk canceled"*|*"forced zerodisk cancelled"*)
                 err "Deep wipe was canceled. The disk was not zeroed."
                 exit 11
                 ;;
             esac
-            case "$ZERO_OUT" in
-              *"Finished erase"*) ;;
-              *)
-                err "Deep wipe did not finish. The disk was not confirmed zeroed."
-                exit 11
-                ;;
-            esac
+            ZERO_FINISHED=0
+            while IFS= read -r ZERO_LINE || [ -n "$ZERO_LINE" ]; do
+              case "$ZERO_LINE" in
+                "Finished erase on $NAME"|"Finished erase on $NAME "*|"Finished erase on $NAME("*|"Finished erase on $DISK"|"Finished erase on $DISK "*|"Finished erase on $DISK("*)
+                  ZERO_FINISHED=1
+                  ;;
+              esac
+            done < <(/usr/bin/printf '%s\n' "$ZERO_OUT")
+            if [ "$ZERO_FINISHED" -ne 1 ]; then
+              err "Deep wipe did not finish. The disk was not confirmed zeroed."
+              exit 11
+            fi
           fi
         fi
 

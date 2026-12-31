@@ -969,11 +969,17 @@ final class WipeoutTests: XCTestCase {
         Finished erase on disk12 (WIPEZERO2)
 
         """
-        XCTAssertFalse(FormatRunner.zeroPassSucceeded(exitCode: 0, output: canceled))
-        XCTAssertFalse(FormatRunner.zeroPassSucceeded(exitCode: 0, output: "Proceed? (y/N) Forced zeroDisk cancelled\n"))
-        XCTAssertFalse(FormatRunner.zeroPassSucceeded(exitCode: 1, output: finished))
-        XCTAssertFalse(FormatRunner.zeroPassSucceeded(exitCode: 0, output: "Started erase on disk12\n"))
-        XCTAssertTrue(FormatRunner.zeroPassSucceeded(exitCode: 0, output: finished))
+        XCTAssertFalse(FormatRunner.zeroPassSucceeded(exitCode: 0, output: canceled, target: "disk12"))
+        XCTAssertFalse(FormatRunner.zeroPassSucceeded(exitCode: 0, output: "Proceed? (y/N) Forced zeroDisk cancelled\n", target: "disk12"))
+        XCTAssertFalse(FormatRunner.zeroPassSucceeded(exitCode: 1, output: finished, target: "disk12"))
+        XCTAssertFalse(FormatRunner.zeroPassSucceeded(exitCode: 0, output: "Started erase on disk12\n", target: "disk12"))
+        XCTAssertTrue(FormatRunner.zeroPassSucceeded(exitCode: 0, output: finished, target: "disk12"))
+        XCTAssertFalse(FormatRunner.zeroPassSucceeded(exitCode: 0, output: finished, target: "disk4"))
+        let namedCanceled = """
+        Proceed? (y/N) Started erase on disk4 (canceled)
+        Finished erase on disk4 (canceled)
+        """
+        XCTAssertTrue(FormatRunner.zeroPassSucceeded(exitCode: 0, output: namedCanceled, target: "disk4"))
     }
 
     func testDeepWipeScriptStopsWhenZeroDiskCancelsAndContinuesWhenItFinishes() throws {
