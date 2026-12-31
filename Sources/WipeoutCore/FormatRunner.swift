@@ -1045,6 +1045,9 @@ final class FormatRunner: ObservableObject {
     /// that path is written into the script and is never read from the environment.
     static func scriptBody(diskutilPath: String = "/usr/sbin/diskutil") -> String {
         let diskutil = shellSingleQuoted(diskutilPath)
+        let serialKeys = DiskScanner.diskutilSerialKeys.map { key in
+            key.contains(" ") ? "\"\(key)\"" : key
+        }.joined(separator: " ")
         return """
         #!/bin/bash
         set -u
@@ -1110,6 +1113,21 @@ final class FormatRunner: ObservableObject {
             ""|*[!0]*) printf '%s' "$serial" ;;
             *) printf '' ;;
           esac
+        }
+
+        read_serial() {
+          local info="$1" name="$2" protocol="$3" key serial=""
+          for key in \(serialKeys); do
+            serial=$(usable_serial "$(plist_raw "$info" "$key")")
+            if [ -n "$serial" ]; then
+              printf '%s' "$serial"
+              return
+            fi
+          done
+          if [ -n "${WIPEOUT_ID_HELPER:-}" ] && [ -x "$WIPEOUT_ID_HELPER" ]; then
+            serial=$(usable_serial "$("$WIPEOUT_ID_HELPER" "$name" "$protocol" 2>/dev/null || true)")
+          fi
+          printf '%s' "$serial"
         }
 
         is_weak_serial() {
@@ -1195,13 +1213,8 @@ final class FormatRunner: ObservableObject {
             if [ -z "$omedia" ]; then omedia=$(plist_raw "$info" IORegistryEntryName); fi
             omedia="${omedia#"${omedia%%[![:space:]]*}"}"
             omedia="${omedia%"${omedia##*[![:space:]]}"}"
-            oserial=$(plist_raw "$info" SerialNumber)
-            if [ -z "$oserial" ]; then oserial=$(plist_raw "$info" "Serial Number"); fi
             oprotocol=$(plist_raw "$info" BusProtocol)
-            if [ -z "$oserial" ] && [ -n "${WIPEOUT_ID_HELPER:-}" ] && [ -x "$WIPEOUT_ID_HELPER" ]; then
-              oserial=$("$WIPEOUT_ID_HELPER" "$other" "$oprotocol" 2>/dev/null || true)
-            fi
-            oserial=$(usable_serial "$oserial")
+            oserial=$(read_serial "$info" "$other" "$oprotocol")
             if [ -n "$EXPECT_DISK_UUID" ] && [ -n "$ouuid" ] && [ "$ouuid" = "$EXPECT_DISK_UUID" ]; then
               err "Two identical drives are connected with the same serial number. Unplug one, then click Rescan."
               exit 25
@@ -1242,16 +1255,8 @@ final class FormatRunner: ObservableObject {
           if [ -z "$media" ]; then media=$(plist_raw "$info" IORegistryEntryName); fi
           media="${media#"${media%%[![:space:]]*}"}"
           media="${media%"${media##*[![:space:]]}"}"
-          serial=$(plist_raw "$info" SerialNumber)
-          if [ -z "$serial" ]; then serial=$(plist_raw "$info" "Serial Number"); fi
           protocol=$(plist_raw "$info" BusProtocol)
-          if [ -z "$serial" ] && [ -n "${WIPEOUT_ID_HELPER:-}" ] && [ -x "$WIPEOUT_ID_HELPER" ]; then
-            serial=$("$WIPEOUT_ID_HELPER" "$NAME" "$protocol" 2>/dev/null || true)
-          fi
-          case "$serial" in
-            *[!0]*) ;;
-            *) serial="" ;;
-          esac
+          serial=$(read_serial "$info" "$NAME" "$protocol")
           internal=$(plist_raw "$info" Internal)
           removable=$(plist_raw "$info" RemovableMedia)
           if [ -z "$removable" ]; then removable=$(plist_raw "$info" Removable); fi

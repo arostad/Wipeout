@@ -651,9 +651,11 @@ enum DiskScanner {
         return ""
     }
 
+    /// diskutil info serial keys, in the order the app and the format script read them.
+    static let diskutilSerialKeys = ["SerialNumber", "Serial Number", "USB Serial Number", "Serial"]
+
     static func serialFromInfo(_ d: [String: Any]) -> String {
-        let keys = ["SerialNumber", "Serial Number", "USB Serial Number", "Serial"]
-        for key in keys {
+        for key in diskutilSerialKeys {
             if let value = d[key] as? String {
                 let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
                 if isUsableSerial(trimmed) { return trimmed }
