@@ -499,9 +499,37 @@ final class FormatRunner: ObservableObject {
         return nil
     }
 
+    /// The disk is gone only when its /dev node no longer exists.
+    /// A failed `diskutil info` is not treated as ejected.
     static func diskDevicePresent(_ bsdName: String) -> Bool {
-        let r = shell("/usr/sbin/diskutil", ["info", "-plist", "/dev/\(bsdName)"])
-        return r.status == 0
+        FileManager.default.fileExists(atPath: "/dev/\(bsdName)")
+    }
+
+    /// Mount points currently published for this whole disk and its partitions.
+    /// Pre-format volume names are not used.
+    static func currentMountPoints(
+        wholeDisk: String,
+        listPlist: Data,
+        mountPointFor: (String) -> String?
+    ) -> [String] {
+        var idents = [wholeDisk]
+        if let root = plist(listPlist),
+           let disks = root["AllDisksAndPartitions"] as? [[String: Any]] {
+            for disk in disks where (disk["DeviceIdentifier"] as? String) == wholeDisk {
+                for part in disk["Partitions"] as? [[String: Any]] ?? [] {
+                    if let ident = part["DeviceIdentifier"] as? String, !idents.contains(ident) {
+                        idents.append(ident)
+                    }
+                }
+            }
+        }
+        var mounts: [String] = []
+        for ident in idents {
+            if let mount = mountPointFor(ident), !mount.isEmpty, !mounts.contains(mount) {
+                mounts.append(mount)
+            }
+        }
+        return mounts
     }
 
     /// Eject the drive that was just formatted. Runs as the logged-in user.
@@ -554,14 +582,11 @@ final class FormatRunner: ObservableObject {
     }
 
     private static func blockingProcess(for disk: Disk, diskutilMessage: String) -> String? {
-        var mounts: [String] = []
-        let info = shell("/usr/sbin/diskutil", ["info", "-plist", disk.devNode])
-        if let d = plist(info.out), let mount = d["MountPoint"] as? String, !mount.isEmpty {
-            mounts.append(mount)
-        }
-        for volume in disk.volumeNames where !volume.isEmpty {
-            let path = "/Volumes/\(volume)"
-            if !mounts.contains(path) { mounts.append(path) }
+        let listed = shell("/usr/sbin/diskutil", ["list", "-plist", disk.devNode])
+        let mounts = currentMountPoints(wholeDisk: disk.id, listPlist: listed.out) { ident in
+            let info = shell("/usr/sbin/diskutil", ["info", "-plist", "/dev/\(ident)"])
+            guard info.status == 0, let d = plist(info.out) else { return nil }
+            return d["MountPoint"] as? String
         }
         for mount in mounts {
             let listed = shell("/usr/sbin/lsof", [mount])

@@ -1060,7 +1060,7 @@ final class WipeoutTests: XCTestCase {
         return (result.status, log, FileManager.default.fileExists(atPath: marker.path))
     }
 
-    func testEjectTreatsDiskVanishingMidEjectAsEjected() {
+    func testEjectTreatsDiskVanishingMidEjectAsEjected() throws {
         XCTAssertEqual(
             FormatRunner.ejectResolution(exitOK: false, diskPresent: false, blocker: "mds"),
             .ejected
@@ -1078,6 +1078,16 @@ final class WipeoutTests: XCTestCase {
         mds       412 andy  txt    REG   1,16     1234  99 /Volumes/USB
         """), "mds")
         XCTAssertLessThanOrEqual(FormatRunner.ejectRetryBudget, 5)
+        XCTAssertTrue(FormatRunner.diskDevicePresent("disk0"))
+        XCTAssertFalse(FormatRunner.diskDevicePresent("disk9999"))
+        let mounts = FormatRunner.currentMountPoints(
+            wholeDisk: "disk5",
+            listPlist: try fixture("datatraveler-after-list.plist")
+        ) { ident in
+            ident == "disk5s1" ? "/Volumes/USB" : nil
+        }
+        XCTAssertEqual(mounts, ["/Volumes/USB"])
+        XCTAssertFalse(mounts.contains("/Volumes/UNTITLED"))
     }
 
     func testConfirmDialogDismissesWhenSelectedDriveDisappears() throws {
