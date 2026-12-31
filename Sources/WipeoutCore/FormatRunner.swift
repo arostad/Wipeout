@@ -1064,6 +1064,7 @@ final class FormatRunner: ObservableObject {
         EXPECT_VENDOR="${WIPEOUT_VENDOR:-}"
         EXPECT_MODEL="${WIPEOUT_MODEL:-}"
         EXPECT_WEAK="${WIPEOUT_WEAK:-0}"
+        ERASE_STARTED=0
         MB=$(( SIZE / 1048576 ))
 
         step() { echo "@@STEP $*"; }
@@ -1143,15 +1144,23 @@ final class FormatRunner: ObservableObject {
           return 1
         }
 
+        listing_refusal() {
+          local why="$1"
+          if [ "$ERASE_STARTED" = "1" ]; then
+            err "Refused: ${why}. The disk may be partly erased. Click Rescan, then run the format again."
+          else
+            err "Refused: ${why}. Nothing was erased."
+          fi
+          exit 25
+        }
+
         refuse_duplicates() {
           local list other info i found oserial ouuid omedia_uuid osize omedia oprotocol
           if ! list=$("$DISKUTIL" list -plist physical 2>/dev/null); then
-            err "Refused: could not list connected drives. Nothing was erased."
-            exit 25
+            listing_refusal "could not list connected drives"
           fi
           if ! printf '%s' "$list" | /usr/bin/plutil -lint - >/dev/null 2>&1; then
-            err "Refused: could not list connected drives. Nothing was erased."
-            exit 25
+            listing_refusal "could not list connected drives"
           fi
           found=0
           i=0
@@ -1162,12 +1171,10 @@ final class FormatRunner: ObservableObject {
               continue
             fi
             if ! info=$("$DISKUTIL" info -plist "/dev/$other" 2>/dev/null); then
-              err "Refused: could not read a connected drive. Nothing was erased."
-              exit 25
+              listing_refusal "could not read a connected drive"
             fi
             if ! printf '%s' "$info" | /usr/bin/plutil -lint - >/dev/null 2>&1; then
-              err "Refused: could not read a connected drive. Nothing was erased."
-              exit 25
+              listing_refusal "could not read a connected drive"
             fi
             ouuid=$(plist_raw "$info" DiskUUID)
             omedia_uuid=$(plist_raw "$info" MediaUUID)
@@ -1206,8 +1213,7 @@ final class FormatRunner: ObservableObject {
             fi
           done
           if [ "$found" -ne 1 ]; then
-            err "Refused: could not list connected drives. Nothing was erased."
-            exit 25
+            listing_refusal "could not list connected drives"
           fi
         }
 
@@ -1334,6 +1340,7 @@ final class FormatRunner: ObservableObject {
 
         step "Clearing the old partition map…"
         verify_target
+        if [ "$DRY" -eq 0 ]; then ERASE_STARTED=1; fi
         run diskutil eraseDisk free NONE "$SCHEME" "$DISK"
         if [ $? -ne 0 ] && [ "$DRY" -eq 0 ]; then
           err "Couldn't clear the old partition map. Stopping so the disk is not left in a partial state."

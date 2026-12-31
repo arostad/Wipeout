@@ -1675,6 +1675,21 @@ final class WipeoutTests: XCTestCase {
         )
     }
 
+    func testListingFailureAfterEraseSaysTheDiskMayBePartlyErased() throws {
+        let before = try runDuplicateScript(listMode: .fail)
+        XCTAssertEqual(before.status, 25, "status \(before.status) log:\n\(before.log)")
+        XCTAssertTrue(before.log.contains("Nothing was erased."), before.log)
+        XCTAssertFalse(before.log.contains("partly erased"), before.log)
+
+        let after = try runDuplicateScript(listMode: .failAfterErase)
+        XCTAssertEqual(after.status, 25, "status \(after.status) log:\n\(after.log)")
+        XCTAssertTrue(after.log.contains("The disk may be partly erased."), after.log)
+        XCTAssertTrue(after.log.contains("Click Rescan, then run the format again."), after.log)
+        XCTAssertFalse(after.log.contains("Nothing was erased."), after.log)
+        XCTAssertFalse(after.zeroed)
+        XCTAssertFalse(after.partitioned)
+    }
+
     func testScriptRefusesWhenAnotherDiskInfoIsUnreadable() throws {
         let unreadable = try runDuplicateScript(listMode: .unreadableSibling)
         XCTAssertEqual(unreadable.status, 25, "status \(unreadable.status) log:\n\(unreadable.log)")
@@ -1726,6 +1741,7 @@ final class WipeoutTests: XCTestCase {
         case singleThenDuplicate
         case unreadableSibling
         case unparseableSibling
+        case failAfterErase
     }
 
     private func runDuplicateScript(
@@ -1750,6 +1766,7 @@ final class WipeoutTests: XCTestCase {
         try wholeDiskListPlist(["disk5", "disk6"]).write(to: dir.appendingPathComponent("list-two.plist"))
         let marker = dir.appendingPathComponent("partitioned")
         let zeroedFlag = dir.appendingPathComponent("zeroed")
+        let erasedFlag = dir.appendingPathComponent("erased")
         let stub = dir.appendingPathComponent("diskutil")
         let listModeValue: String
         switch listMode {
@@ -1758,6 +1775,7 @@ final class WipeoutTests: XCTestCase {
         case .singleThenDuplicate: listModeValue = "later"
         case .unreadableSibling: listModeValue = "unreadable"
         case .unparseableSibling: listModeValue = "unparseable"
+        case .failAfterErase: listModeValue = "fail-after-erase"
         }
         let stubBody = """
         #!/bin/bash
@@ -1783,6 +1801,9 @@ final class WipeoutTests: XCTestCase {
           if [ "\(listModeValue)" = "fail" ]; then
             exit 1
           fi
+          if [ "\(listModeValue)" = "fail-after-erase" ] && [ -f \(FormatRunner.shellSingleQuoted(erasedFlag.path)) ]; then
+            exit 1
+          fi
           if [ "\(listModeValue)" = "duplicate" ] || [ "\(listModeValue)" = "unreadable" ] || [ "\(listModeValue)" = "unparseable" ] || { [ "\(listModeValue)" = "later" ] && [ -f \(FormatRunner.shellSingleQuoted(zeroedFlag.path)) ]; }; then
             cat \(FormatRunner.shellSingleQuoted(dir.appendingPathComponent("list-two.plist").path))
           else
@@ -1794,7 +1815,11 @@ final class WipeoutTests: XCTestCase {
           echo "stub list"
           exit 0
         fi
-        if [ "$1" = "unmountDisk" ] || [ "$1" = "eraseDisk" ]; then
+        if [ "$1" = "unmountDisk" ]; then
+          exit 0
+        fi
+        if [ "$1" = "eraseDisk" ]; then
+          touch \(FormatRunner.shellSingleQuoted(erasedFlag.path))
           exit 0
         fi
         if [ "$1" = "zeroDisk" ]; then
