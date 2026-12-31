@@ -509,7 +509,8 @@ final class FormatRunner: ObservableObject {
         FileManager.default.fileExists(atPath: "/dev/\(bsdName)")
     }
 
-    /// Mount points currently published for this whole disk and its partitions.
+    /// Mount points currently published for this whole disk, its partitions,
+    /// and any APFS container synthesized from those partitions.
     /// Pre-format volume names are not used.
     static func currentMountPoints(
         wholeDisk: String,
@@ -517,23 +518,66 @@ final class FormatRunner: ObservableObject {
         mountPointFor: (String) -> String?
     ) -> [String] {
         var idents = [wholeDisk]
+        var listedMounts: [String: String] = [:]
         if let root = plist(listPlist),
            let disks = root["AllDisksAndPartitions"] as? [[String: Any]] {
+            var stores: Set<String> = [wholeDisk]
             for disk in disks where (disk["DeviceIdentifier"] as? String) == wholeDisk {
+                if let mount = disk["MountPoint"] as? String, !mount.isEmpty {
+                    listedMounts[wholeDisk] = mount
+                }
                 for part in disk["Partitions"] as? [[String: Any]] ?? [] {
                     if let ident = part["DeviceIdentifier"] as? String, !idents.contains(ident) {
                         idents.append(ident)
+                        stores.insert(ident)
+                    }
+                    if let ident = part["DeviceIdentifier"] as? String,
+                       let mount = part["MountPoint"] as? String, !mount.isEmpty {
+                        listedMounts[ident] = mount
+                    }
+                }
+            }
+            for disk in disks {
+                let physicalStores = disk["APFSPhysicalStores"] as? [[String: Any]] ?? []
+                let belongs = physicalStores.contains { store in
+                    let dev = (store["DeviceIdentifier"] as? String)
+                        ?? (store["APFSPhysicalStore"] as? String)
+                        ?? ""
+                    return stores.contains(dev) || wholeDiskIdentifier(dev) == wholeDisk
+                }
+                guard belongs else { continue }
+                if let ident = disk["DeviceIdentifier"] as? String, !idents.contains(ident) {
+                    idents.append(ident)
+                }
+                for volume in disk["APFSVolumes"] as? [[String: Any]] ?? [] {
+                    if let ident = volume["DeviceIdentifier"] as? String, !idents.contains(ident) {
+                        idents.append(ident)
+                    }
+                    if let ident = volume["DeviceIdentifier"] as? String,
+                       let mount = volume["MountPoint"] as? String, !mount.isEmpty {
+                        listedMounts[ident] = mount
                     }
                 }
             }
         }
         var mounts: [String] = []
         for ident in idents {
-            if let mount = mountPointFor(ident), !mount.isEmpty, !mounts.contains(mount) {
+            let mount = mountPointFor(ident) ?? listedMounts[ident]
+            if let mount, !mount.isEmpty, !mounts.contains(mount) {
                 mounts.append(mount)
             }
         }
         return mounts
+    }
+
+    private static func wholeDiskIdentifier(_ ident: String) -> String {
+        var name = ident
+        if name.hasPrefix("/dev/") { name.removeFirst(5) }
+        if name.hasPrefix("r") { name.removeFirst() }
+        if let range = name.range(of: #"s[0-9].*$"#, options: .regularExpression) {
+            name.removeSubrange(range)
+        }
+        return name
     }
 
     /// Eject the drive that was just formatted. Runs as the logged-in user.
@@ -586,7 +630,7 @@ final class FormatRunner: ObservableObject {
     }
 
     private static func blockingProcess(for disk: Disk, diskutilMessage: String) -> String? {
-        let listed = shell("/usr/sbin/diskutil", ["list", "-plist", disk.devNode])
+        let listed = shell("/usr/sbin/diskutil", ["list", "-plist"])
         let mounts = currentMountPoints(wholeDisk: disk.id, listPlist: listed.out) { ident in
             let info = shell("/usr/sbin/diskutil", ["info", "-plist", "/dev/\(ident)"])
             guard info.status == 0, let d = plist(info.out) else { return nil }

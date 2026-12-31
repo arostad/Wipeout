@@ -1229,6 +1229,25 @@ final class WipeoutTests: XCTestCase {
         XCTAssertFalse(mounts.contains("/Volumes/UNTITLED"))
     }
 
+    func testEjectLooksUpAPFSVolumesOnSynthesizedContainers() throws {
+        let list = try fixture("vm-list-all.plist")
+        let mounts = FormatRunner.currentMountPoints(
+            wholeDisk: "disk0",
+            listPlist: list
+        ) { _ in nil }
+        XCTAssertTrue(mounts.contains("/"), "mounts: \(mounts)")
+        XCTAssertTrue(mounts.contains("/System/Volumes/Preboot"), "mounts: \(mounts)")
+        XCTAssertFalse(mounts.contains("/Volumes/UNTITLED"))
+
+        let usbOnly = FormatRunner.currentMountPoints(
+            wholeDisk: "disk5",
+            listPlist: try fixture("datatraveler-after-list.plist")
+        ) { ident in
+            ident == "disk5s1" ? "/Volumes/USB" : nil
+        }
+        XCTAssertEqual(usbOnly, ["/Volumes/USB"])
+    }
+
     func testConfirmDialogDismissesWhenSelectedDriveDisappears() throws {
         let disks = DiskScanner.scan(
             listPlist: try fixture("usb-list.plist"),
