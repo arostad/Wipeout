@@ -748,6 +748,9 @@ struct ContentView: View {
         .onChange(of: runner.lastExitOK) { ok in
             if ok == false { showDetails = true }
         }
+        .onChange(of: runner.readyKey) { key in
+            if key != nil { refreshAfterSuccessfulFormat() }
+        }
         .onAppear {
             diskMonitor.start()
             rescan()
@@ -908,6 +911,26 @@ struct ContentView: View {
         )
         selectedID = result.selectedID
         selectedIdentity = result.selectedIdentity
+    }
+
+    /// After a successful format, reload volume labels from diskutil and keep
+    /// the same disk selected. Does not auto-pick a replacement, and does not
+    /// skip the later identity re-check.
+    private func refreshAfterSuccessfulFormat() {
+        guard let formatted = runner.readyDisk else { return }
+        runner.refreshNTFSSupport()
+        let found = DiskScanner.scan()
+        disks = found
+        let result = DiskScanner.selectionAfterSuccessfulFormat(
+            formatted: formatted,
+            disks: found,
+            showInternal: showInternal
+        )
+        selectedID = result.selectedID
+        selectedIdentity = result.selectedIdentity
+        if result.clearedBecauseChanged {
+            runner.appendLocal("The selected drive changed or was removed. Pick a drive again.")
+        }
     }
 
     /// DiskArbitration refresh: keep the current pick only when the same device is still present.

@@ -272,6 +272,68 @@ final class WipeoutTests: XCTestCase {
         )
     }
 
+    func testSuccessfulFormatRefreshesPickerLabelToUSB() throws {
+        let before = DiskScanner.scan(
+            listPlist: try fixture("datatraveler-before-list.plist"),
+            infoPlists: [
+                "disk5": try fixture("datatraveler-disk5-info.plist"),
+                "disk4": try fixture("usb-disk4-info.plist"),
+            ],
+            bootMountPlists: []
+        )
+        let formatted = try XCTUnwrap(before.first(where: { $0.id == "disk5" }))
+        XCTAssertTrue(formatted.menuLabel.contains("[no readable volumes]"), formatted.menuLabel)
+        XCTAssertEqual(formatted.serial, "DT20SERIAL01")
+
+        let after = DiskScanner.scan(
+            listPlist: try fixture("datatraveler-after-list.plist"),
+            infoPlists: [
+                "disk5": try fixture("datatraveler-disk5-info.plist"),
+                "disk4": try fixture("usb-disk4-info.plist"),
+            ],
+            bootMountPlists: []
+        )
+        let refreshed = try XCTUnwrap(after.first(where: { $0.id == "disk5" }))
+        XCTAssertEqual(refreshed.volumeNames, ["USB"])
+        XCTAssertTrue(refreshed.menuLabel.contains("[USB]"), refreshed.menuLabel)
+        XCTAssertFalse(refreshed.menuLabel.contains("no readable volumes"), refreshed.menuLabel)
+
+        let kept = DiskScanner.selectionAfterSuccessfulFormat(
+            formatted: formatted,
+            disks: after,
+            showInternal: false
+        )
+        XCTAssertEqual(kept.selectedID, "disk5")
+        XCTAssertEqual(kept.selectedIdentity, refreshed.identityKey)
+        XCTAssertFalse(kept.clearedBecauseChanged)
+        XCTAssertNotEqual(kept.selectedID, "disk4")
+
+        let swapped = DiskScanner.scan(
+            listPlist: try fixture("datatraveler-after-list.plist"),
+            infoPlists: [
+                "disk5": try fixture("datatraveler-disk5-swapped-info.plist"),
+                "disk4": try fixture("usb-disk4-info.plist"),
+            ],
+            bootMountPlists: []
+        )
+        let refused = DiskScanner.selectionAfterSuccessfulFormat(
+            formatted: formatted,
+            disks: swapped,
+            showInternal: false
+        )
+        XCTAssertEqual(refused.selectedID, "")
+        XCTAssertEqual(refused.selectedIdentity, "")
+        XCTAssertTrue(refused.clearedBecauseChanged)
+        XCTAssertEqual(
+            DiskScanner.verifyTarget(
+                formatted,
+                infoData: try fixture("datatraveler-disk5-swapped-info.plist"),
+                bootWholes: []
+            ),
+            "/dev/disk5 is not the same device that was selected."
+        )
+    }
+
     func testLabelSanitizing() {
         XCTAssertEqual(FormatRunner.sanitize("  ubuntu 22! ", for: .exfat), "UBUNTU22")
         XCTAssertEqual(FormatRunner.sanitize("", for: .fat32), "UNTITLED")

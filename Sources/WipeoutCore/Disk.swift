@@ -252,6 +252,35 @@ enum DiskScanner {
         disks.first(where: { $0.canWipe })?.id ?? ""
     }
 
+    /// After a successful format, keep the same disk selected and adopt its
+    /// refreshed volume labels. Format can rewrite partition UUIDs, so this
+    /// compares the stable identifiers recorded before the wipe. A missing
+    /// disk or a different serial/UUID clears the pick and does not auto-select
+    /// another drive. This does not replace `verifyTarget`.
+    static func selectionAfterSuccessfulFormat(
+        formatted: Disk,
+        disks: [Disk],
+        showInternal: Bool
+    ) -> RescanSelection {
+        let visible = disks.filter { showInternal || $0.isVisibleByDefault }
+        guard let current = visible.first(where: { $0.id == formatted.id }),
+              formatted.hasStableIdentity,
+              current.hasStableIdentity,
+              stableIdentityMatches(
+                formatted,
+                diskUUID: current.diskUUID,
+                mediaUUID: current.mediaUUID,
+                serial: current.serial
+              ) else {
+            return RescanSelection(selectedID: "", selectedIdentity: "", clearedBecauseChanged: true)
+        }
+        return RescanSelection(
+            selectedID: current.id,
+            selectedIdentity: current.identityKey,
+            clearedBecauseChanged: false
+        )
+    }
+
     private static func volumeNames(from root: [String: Any]) -> [String: [String]] {
         var volumesByDisk: [String: [String]] = [:]
         if let all = root["AllDisksAndPartitions"] as? [[String: Any]] {
