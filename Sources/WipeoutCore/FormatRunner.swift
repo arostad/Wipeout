@@ -307,6 +307,9 @@ final class FormatRunner: ObservableObject {
         let dryRun: Bool
         let key: String
         let scriptURL: URL
+        let envURL: URL
+        let helperURL: URL?
+        let environment: [String: String]
         var elevated: Bool
         var attemptStartOffset: UInt64
     }
@@ -323,6 +326,29 @@ final class FormatRunner: ObservableObject {
 
     static var shellBinaryHint: String {
         "~/Library/Application Support/Wipeout/Shell.efi"
+    }
+
+    /// Copy the serial helper next to the staged script so the elevated re-check
+    /// can read the same IORegistry serial as the app.
+    static func stageSerialHelper(beside scriptURL: URL) -> URL? {
+        let candidates = [
+            Bundle.main.bundleURL.appendingPathComponent("Contents/MacOS/wipeout-id"),
+            URL(fileURLWithPath: CommandLine.arguments[0]).deletingLastPathComponent().appendingPathComponent("wipeout-id"),
+        ]
+        guard let source = candidates.first(where: { FileManager.default.isExecutableFile(atPath: $0.path) }) else {
+            return nil
+        }
+        let dest = scriptURL.deletingLastPathComponent().appendingPathComponent("wipeout-id-\(UUID().uuidString)")
+        do {
+            if FileManager.default.fileExists(atPath: dest.path) {
+                try FileManager.default.removeItem(at: dest)
+            }
+            try FileManager.default.copyItem(at: source, to: dest)
+            try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: dest.path)
+            return dest
+        } catch {
+            return nil
+        }
     }
 
     // MARK: Public
@@ -362,6 +388,18 @@ final class FormatRunner: ObservableObject {
             emit(.error, "Refused: \(disk.devNode) backs the running system.")
             return
         }
+        guard !disk.isInternalFixed else {
+            emit(.error, "Refused: \(disk.devNode) is an internal fixed disk.")
+            return
+        }
+        guard disk.hasStableIdentity else {
+            emit(.error, "Refused: \(disk.devNode) has no stable identifier (disk UUID, media UUID, or hardware serial).")
+            return
+        }
+        if let reason = DiskScanner.verifyTarget(disk) {
+            emit(.error, "Refused: \(reason)")
+            return
+        }
 
         if fs.isUefiShell && FormatRunner.shellBinaryURL() == nil {
             emit(.error, "Refused: Shell.efi not found. Put it at \(FormatRunner.shellBinaryHint) and try again.")
@@ -378,20 +416,30 @@ final class FormatRunner: ObservableObject {
         let tmp = FileManager.default.temporaryDirectory
         let token = UUID().uuidString
         let scriptURL = tmp.appendingPathComponent("wipeout-\(token).sh")
+        let envURL = tmp.appendingPathComponent("wipeout-\(token).env")
         let logFileURL = tmp.appendingPathComponent("wipeout-\(token).log")
 
-        let body = FormatRunner.scriptBody(disk: disk,
-                                           fs: fs,
-                                           volumeName: label,
-                                           dryRun: dryRun,
-                                           deepWipe: deepWipe,
-                                           scheme: scheme,
-                                           logPath: logFileURL.path,
-                                           filesystemType: fs.diskutilType(ntfsPersonality: ntfsFormatter?.personality))
+        var environment = FormatRunner.scriptEnvironment(
+            disk: disk,
+            fs: fs,
+            volumeName: label,
+            dryRun: dryRun,
+            deepWipe: deepWipe,
+            scheme: scheme,
+            logPath: logFileURL.path,
+            filesystemType: fs.diskutilType(ntfsPersonality: ntfsFormatter?.personality)
+        )
+        let helperURL = FormatRunner.stageSerialHelper(beside: scriptURL)
+        if let helperURL {
+            environment["WIPEOUT_ID_HELPER"] = helperURL.path
+        }
+        let body = FormatRunner.scriptBody()
         do {
             try body.write(to: scriptURL, atomically: true, encoding: .utf8)
+            try FormatRunner.envFileBody(environment).write(to: envURL, atomically: true, encoding: .utf8)
             FileManager.default.createFile(atPath: logFileURL.path, contents: nil)
         } catch {
+            FormatRunner.removeStagedJobFiles(scriptURL: scriptURL, envURL: envURL, helperURL: helperURL)
             emit(.error, "Could not stage the format script: \(error.localizedDescription)")
             return
         }
@@ -407,7 +455,8 @@ final class FormatRunner: ObservableObject {
         partial = ""
         logURL = logFileURL
         job = Job(disk: disk, fs: fs, label: label, scheme: scheme, dryRun: dryRun,
-                  key: settingsKey, scriptURL: scriptURL, elevated: false, attemptStartOffset: 0)
+                  key: settingsKey, scriptURL: scriptURL, envURL: envURL, helperURL: helperURL,
+                  environment: environment, elevated: false, attemptStartOffset: 0)
         startTail()
         runAttempt()
     }
@@ -452,14 +501,19 @@ final class FormatRunner: ObservableObject {
         j.attemptStartOffset = readOffset
         job = j
         let scriptPath = j.scriptURL.path
+        let envPath = j.envURL.path
+        let environment = j.environment
         let elevated = j.elevated
         DispatchQueue.global(qos: .userInitiated).async {
             let r: (status: Int32, out: Data, err: String)
             if elevated {
-                let osa = "do shell script \"/bin/bash '\(scriptPath)'\" with administrator privileges"
+                // Administrator privileges starts a clean root environment, so the
+                // job values are loaded from a sidecar file with shell quoting.
+                let command = "set -a; . \(FormatRunner.shellSingleQuoted(envPath)); set +a; exec /bin/bash \(FormatRunner.shellSingleQuoted(scriptPath))"
+                let osa = "do shell script \(FormatRunner.appleScriptString(command)) with administrator privileges"
                 r = shell("/usr/bin/osascript", ["-e", osa])
             } else {
-                r = shell("/bin/bash", [scriptPath])
+                r = shell("/bin/bash", [scriptPath], environment: environment)
             }
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
                 self.attemptFinished(status: r.status, stderr: r.err)
@@ -484,9 +538,9 @@ final class FormatRunner: ObservableObject {
         tailTimer = nil
 
         if status == 0 {
-            if let label = pendingStageLabel {
+            if pendingStageLabel != nil {
                 pendingStageLabel = nil
-                stageUefiShell(label: label)
+                stageUefiShell()
                 return
             }
             succeed()
@@ -527,9 +581,20 @@ final class FormatRunner: ObservableObject {
     }
 
     private func cleanupJob() {
-        if let j = job { try? FileManager.default.removeItem(at: j.scriptURL) }
+        if let j = job {
+            FormatRunner.removeStagedJobFiles(scriptURL: j.scriptURL, envURL: j.envURL, helperURL: j.helperURL)
+        }
         job = nil
         isRunning = false
+    }
+
+    /// Remove the staged script, env sidecar, and serial helper for one job.
+    static func removeStagedJobFiles(scriptURL: URL, envURL: URL, helperURL: URL?) {
+        try? FileManager.default.removeItem(at: scriptURL)
+        try? FileManager.default.removeItem(at: envURL)
+        if let helperURL {
+            try? FileManager.default.removeItem(at: helperURL)
+        }
     }
 
     /// True when this attempt's output looks like macOS refused for lack of privilege.
@@ -605,31 +670,32 @@ final class FormatRunner: ObservableObject {
 
     // MARK: UEFI staging (runs in-process so macOS can prompt for removable volume access)
 
-    private func stageUefiShell(label: String) {
+    private func stageUefiShell() {
         guard let src = FormatRunner.shellBinaryURL() else {
             emit(.error, "Shell.efi went missing between format and staging.")
             fail(title: "Staging failed", detail: "Shell.efi went missing between format and staging.")
             return
         }
         emit(.step, "Copying the UEFI shell onto the drive…")
-        let volume = URL(fileURLWithPath: "/Volumes/" + label)
+        let diskID = job?.disk.id ?? ""
+        let scheme = job?.scheme ?? "MBR"
 
         DispatchQueue.global(qos: .userInitiated).async {
             let fm = FileManager.default
             var waited = 0.0
-            while !fm.fileExists(atPath: volume.path) && waited < 15.0 {
+            var mountPath = FormatRunner.formattedMountPoint(diskID: diskID, scheme: scheme)
+            while mountPath == nil && waited < 15.0 {
                 Thread.sleep(forTimeInterval: 0.5)
                 waited += 0.5
+                mountPath = FormatRunner.formattedMountPoint(diskID: diskID, scheme: scheme)
             }
 
             var out: [(LogLevel, String)] = []
             var ok = true
             var blocked = false
 
-            if !fm.fileExists(atPath: volume.path) {
-                out.append((.error, "\(volume.path) never mounted."))
-                ok = false
-            } else {
+            if let mountPath, fm.fileExists(atPath: mountPath) {
+                let volume = URL(fileURLWithPath: mountPath)
                 out.append((.detail, "volume  : \(volume.path)"))
                 let boot = volume.appendingPathComponent("EFI/BOOT")
                 let dest = boot.appendingPathComponent("BOOTX64.EFI")
@@ -653,6 +719,9 @@ final class FormatRunner: ObservableObject {
                         out.append((.error, "Staging failed: \(error.localizedDescription)"))
                     }
                 }
+            } else {
+                out.append((.error, "The formatted volume on \(diskID) never mounted."))
+                ok = false
             }
 
             DispatchQueue.main.async {
@@ -667,6 +736,23 @@ final class FormatRunner: ObservableObject {
                 }
             }
         }
+    }
+
+    /// Mount point of the formatted data partition. Uses diskutil's MountPoint
+    /// for the slice that belongs to this disk, never `/Volumes/<label>`, which
+    /// can already be taken by another volume.
+    static func formattedMountPoint(diskID: String, scheme: String) -> String? {
+        let slices = scheme == "GPT" ? ["\(diskID)s2", "\(diskID)s1"] : ["\(diskID)s1", "\(diskID)s2"]
+        for ident in slices {
+            let r = shell("/usr/sbin/diskutil", ["info", "-plist", ident])
+            guard r.status == 0, let d = plist(r.out) else { continue }
+            let content = ((d["Content"] as? String) ?? "").uppercased()
+            if content == "EFI" || content.contains("EFI") { continue }
+            if let mount = d["MountPoint"] as? String, !mount.isEmpty {
+                return mount
+            }
+        }
+        return nil
     }
 
     // MARK: Script generation
@@ -694,27 +780,65 @@ final class FormatRunner: ObservableObject {
         return s
     }
 
-    static func scriptBody(disk: Disk, fs: FSChoice, volumeName: String, dryRun: Bool, deepWipe: Bool, scheme: String, logPath: String, filesystemType: String? = nil) -> String {
-        let dry = dryRun ? "1" : "0"
-        let fstype = shellDoubleQuoted(filesystemType ?? fs.diskutilType(ntfsPersonality: nil))
-        let ntfsNote = (fs == .exfat && scheme == "MBR")
-            ? "@@INFO Note: exFAT on MBR shows as Windows_NTFS in the table above. That is expected; both use partition type 0x07."
-            : ""
+    /// Values the format script reads from the environment. Device- and
+    /// user-supplied strings never appear in the script source.
+    static func scriptEnvironment(disk: Disk, fs: FSChoice, volumeName: String, dryRun: Bool, deepWipe: Bool, scheme: String, logPath: String, filesystemType: String? = nil) -> [String: String] {
+        [
+            "WIPEOUT_LOG": logPath,
+            "WIPEOUT_DRY": dryRun ? "1" : "0",
+            "WIPEOUT_DEEP": deepWipe ? "1" : "0",
+            "WIPEOUT_UEFI": fs.isUefiShell ? "1" : "0",
+            "WIPEOUT_DISK": disk.devNode,
+            "WIPEOUT_NAME": disk.id,
+            "WIPEOUT_SCHEME": scheme,
+            "WIPEOUT_FSTYPE": filesystemType ?? fs.diskutilType(ntfsPersonality: nil),
+            "WIPEOUT_FRIENDLY": friendlyFS(fs),
+            "WIPEOUT_VOLNAME": volumeName,
+            "WIPEOUT_SIZE": String(disk.sizeBytes),
+            "WIPEOUT_MEDIA": disk.mediaName,
+            "WIPEOUT_SIZESTR": disk.sizeString,
+            "WIPEOUT_NTFS_NOTE": (fs == .exfat && scheme == "MBR") ? "1" : "0",
+            "WIPEOUT_DISK_UUID": disk.diskUUID,
+            "WIPEOUT_MEDIA_UUID": disk.mediaUUID,
+            "WIPEOUT_SERIAL": disk.serial,
+        ]
+    }
+
+    /// Sidecar used when the script is re-run through the administrator prompt,
+    /// which does not inherit the app's environment.
+    static func envFileBody(_ environment: [String: String]) -> String {
+        environment.keys.sorted().map { key in
+            "export \(key)=\(shellSingleQuoted(environment[key] ?? ""))"
+        }.joined(separator: "\n") + "\n"
+    }
+
+    /// Static format script. All job values come from WIPEOUT_* environment variables.
+    /// Production always pins `/usr/sbin/diskutil`. Tests may pass a stub path;
+    /// that path is written into the script and is never read from the environment.
+    static func scriptBody(diskutilPath: String = "/usr/sbin/diskutil") -> String {
+        let diskutil = shellSingleQuoted(diskutilPath)
         return """
         #!/bin/bash
         set -u
-        exec >>"\(logPath)" 2>&1
+        : "${WIPEOUT_LOG:?}"
+        exec >>"$WIPEOUT_LOG" 2>&1
 
-        DRY=\(dry)
-        DEEP=\(deepWipe ? "1" : "0")
-        UEFI=\(fs.isUefiShell ? "1" : "0")
-        DISK="\(disk.devNode)"
-        NAME="\(disk.id)"
-        SCHEME="\(scheme)"
-        FSTYPE="\(fstype)"
-        FRIENDLY="\(friendlyFS(fs))"
-        VOLNAME="\(volumeName)"
-        SIZE=\(disk.sizeBytes)
+        DRY="${WIPEOUT_DRY:-0}"
+        DEEP="${WIPEOUT_DEEP:-0}"
+        UEFI="${WIPEOUT_UEFI:-0}"
+        DISK="${WIPEOUT_DISK:?}"
+        NAME="${WIPEOUT_NAME:?}"
+        SCHEME="${WIPEOUT_SCHEME:?}"
+        FSTYPE="${WIPEOUT_FSTYPE:?}"
+        FRIENDLY="${WIPEOUT_FRIENDLY:?}"
+        VOLNAME="${WIPEOUT_VOLNAME:?}"
+        SIZE="${WIPEOUT_SIZE:?}"
+        MEDIA="${WIPEOUT_MEDIA:-}"
+        SIZESTR="${WIPEOUT_SIZESTR:-}"
+        NTFS_NOTE="${WIPEOUT_NTFS_NOTE:-0}"
+        EXPECT_DISK_UUID="${WIPEOUT_DISK_UUID:-}"
+        EXPECT_MEDIA_UUID="${WIPEOUT_MEDIA_UUID:-}"
+        EXPECT_SERIAL="${WIPEOUT_SERIAL:-}"
         MB=$(( SIZE / 1048576 ))
 
         step() { echo "@@STEP $*"; }
@@ -728,16 +852,116 @@ final class FormatRunner: ObservableObject {
           "$@"
         }
 
+        DISKUTIL=\(diskutil)
+
+        plist_raw() {
+          printf '%s' "$1" | /usr/bin/plutil -extract "$2" raw -o - - 2>/dev/null || true
+        }
+
+        whole_disk() {
+          local ident="$1"
+          ident="${ident#/dev/}"
+          ident="${ident#r}"
+          printf '%s' "$ident" | /usr/bin/sed -E 's/s[0-9].*$//'
+        }
+
+        verify_target() {
+          local info uuid media_uuid size media internal removable root data store boot
+          if ! info=$("$DISKUTIL" info -plist "$DISK" 2>/dev/null); then
+            err "Refused: ${NAME} disappeared before the wipe."
+            exit 20
+          fi
+          uuid=$(plist_raw "$info" DiskUUID)
+          media_uuid=$(plist_raw "$info" MediaUUID)
+          size=$(plist_raw "$info" Size)
+          if [ -z "$size" ]; then size=$(plist_raw "$info" TotalSize); fi
+          media=$(plist_raw "$info" MediaName)
+          if [ -z "$media" ]; then media=$(plist_raw "$info" IORegistryEntryName); fi
+          media="${media#"${media%%[![:space:]]*}"}"
+          media="${media%"${media##*[![:space:]]}"}"
+          serial=$(plist_raw "$info" SerialNumber)
+          if [ -z "$serial" ]; then serial=$(plist_raw "$info" "Serial Number"); fi
+          if [ -z "$serial" ] && [ -n "${WIPEOUT_ID_HELPER:-}" ] && [ -x "$WIPEOUT_ID_HELPER" ]; then
+            serial=$("$WIPEOUT_ID_HELPER" "$NAME" 2>/dev/null || true)
+          fi
+          internal=$(plist_raw "$info" Internal)
+          removable=$(plist_raw "$info" RemovableMedia)
+          if [ -z "$removable" ]; then removable=$(plist_raw "$info" Removable); fi
+          if [ -z "$uuid" ] && [ -z "$media_uuid" ] && [ -z "$serial" ]; then
+            err "Refused: ${NAME} has no stable identifier (disk UUID, media UUID, or hardware serial)."
+            exit 24
+          fi
+          if [ -z "$EXPECT_DISK_UUID" ] && [ -z "$EXPECT_MEDIA_UUID" ] && [ -z "$EXPECT_SERIAL" ]; then
+            err "Refused: ${NAME} has no stable identifier (disk UUID, media UUID, or hardware serial)."
+            exit 24
+          fi
+          if [ -n "$EXPECT_DISK_UUID" ] || [ -n "$uuid" ]; then
+            if [ -z "$EXPECT_DISK_UUID" ] || [ -z "$uuid" ] || [ "$uuid" != "$EXPECT_DISK_UUID" ]; then
+              err "Refused: ${NAME} is not the same device that was selected."
+              exit 21
+            fi
+          fi
+          if [ -n "$EXPECT_MEDIA_UUID" ] || [ -n "$media_uuid" ]; then
+            if [ -z "$EXPECT_MEDIA_UUID" ] || [ -z "$media_uuid" ] || [ "$media_uuid" != "$EXPECT_MEDIA_UUID" ]; then
+              err "Refused: ${NAME} is not the same device that was selected."
+              exit 21
+            fi
+          fi
+          if [ -z "$EXPECT_DISK_UUID" ] && [ -z "$EXPECT_MEDIA_UUID" ]; then
+            if [ -z "$EXPECT_SERIAL" ] || [ -z "$serial" ] || [ "$serial" != "$EXPECT_SERIAL" ]; then
+              err "Refused: ${NAME} is not the same device that was selected."
+              exit 21
+            fi
+          elif [ -n "$EXPECT_SERIAL" ] || [ -n "$serial" ]; then
+            if [ -z "$EXPECT_SERIAL" ] || [ -z "$serial" ] || [ "$serial" != "$EXPECT_SERIAL" ]; then
+              err "Refused: ${NAME} is not the same device that was selected."
+              exit 21
+            fi
+          fi
+          if [ "$size" != "$SIZE" ]; then
+            err "Refused: ${NAME} size changed since it was selected."
+            exit 21
+          fi
+          if [ "$media" != "$MEDIA" ]; then
+            err "Refused: ${NAME} media name changed since it was selected."
+            exit 21
+          fi
+          if [ "$internal" = "true" ] && [ "$removable" != "true" ]; then
+            err "Refused: ${NAME} is an internal fixed disk."
+            exit 22
+          fi
+          boot=0
+          for mount in / /System/Volumes/Data; do
+            local minfo parent ident stores i
+            minfo=$("$DISKUTIL" info -plist "$mount" 2>/dev/null) || continue
+            parent=$(plist_raw "$minfo" ParentWholeDisk)
+            ident=$(plist_raw "$minfo" DeviceIdentifier)
+            if [ "$(whole_disk "$parent")" = "$NAME" ] || [ "$(whole_disk "$ident")" = "$NAME" ]; then
+              boot=1
+            fi
+            i=0
+            while store=$(plist_raw "$minfo" "APFSPhysicalStores.${i}.APFSPhysicalStore"); [ -n "$store" ]; do
+              if [ "$(whole_disk "$store")" = "$NAME" ]; then boot=1; fi
+              i=$((i + 1))
+            done
+          done
+          if [ "$boot" -eq 1 ]; then
+            err "Refused: ${NAME} backs the running system."
+            exit 23
+          fi
+        }
+
         echo "=== wipeout $(date '+%Y-%m-%d %H:%M:%S') ($(id -un)) ==="
-        info "Target: $NAME (\(disk.mediaName), \(disk.sizeString)) -> $FRIENDLY ($SCHEME), label $VOLNAME"
+        info "Target: $NAME ($MEDIA, $SIZESTR) -> $FRIENDLY ($SCHEME), label $VOLNAME"
         if [ "$UEFI" -eq 1 ]; then info "Mode: UEFI shell boot media"; fi
         if [ "$DEEP" -eq 1 ]; then info "Mode: deep wipe (full zero pass)"; fi
         if [ "$DRY" -eq 1 ]; then warn "Dry run: commands are shown but nothing will be written."; fi
 
         echo "--- layout before ---"
-        diskutil list "$DISK"
+        "$DISKUTIL" list "$DISK"
 
-        step "Unmounting $NAME…"
+        verify_target
+        step "Unmounting ${NAME}…"
         run diskutil unmountDisk force "$DISK"
         if [ $? -ne 0 ] && [ "$DRY" -eq 0 ]; then
           err "Couldn't unmount $NAME. Quit any app using the drive and try again."
@@ -745,13 +969,16 @@ final class FormatRunner: ObservableObject {
         fi
 
         step "Clearing the old partition map…"
+        verify_target
         run diskutil eraseDisk free NONE "$SCHEME" "$DISK"
-        if [ $? -ne 0 ]; then
-          warn "Couldn't clear the old partition map; continuing to format anyway."
+        if [ $? -ne 0 ] && [ "$DRY" -eq 0 ]; then
+          err "Couldn't clear the old partition map. Stopping so the disk is not left in a partial state."
+          exit 13
         fi
 
         if [ "$DEEP" -eq 1 ]; then
           step "Writing zeros to all ${MB} MiB (this takes a while)…"
+          verify_target
           run diskutil zeroDisk force "$DISK"
           if [ $? -ne 0 ] && [ "$DRY" -eq 0 ]; then
             err "Deep wipe (zeroDisk) failed."
@@ -763,7 +990,8 @@ final class FormatRunner: ObservableObject {
           info "GPT adds a 200 MB EFI System partition; the shell goes on the data volume."
         fi
 
-        step "Erasing and formatting as $FRIENDLY ($SCHEME), label $VOLNAME…"
+        step "Erasing and formatting as $FRIENDLY ($SCHEME), label ${VOLNAME}…"
+        verify_target
         run diskutil partitionDisk "$DISK" 1 "$SCHEME" "$FSTYPE" "$VOLNAME" R
         if [ $? -ne 0 ] && [ "$DRY" -eq 0 ]; then
           err "Formatting (partitionDisk) failed."
@@ -771,18 +999,24 @@ final class FormatRunner: ObservableObject {
         fi
 
         echo "--- layout after ---"
-        diskutil list "$DISK"
-        \(ntfsNote)
+        "$DISKUTIL" list "$DISK"
+        if [ "$NTFS_NOTE" -eq 1 ]; then
+          info "Note: exFAT on MBR shows as Windows_NTFS in the table above. That is expected; both use partition type 0x07."
+        fi
         exit 0
         """
     }
 
-    /// Escape a value interpolated into a double-quoted bash assignment.
-    private static func shellDoubleQuoted(_ raw: String) -> String {
-        raw
+    /// Single-quote a value for bash. Safe for env files and command strings.
+    static func shellSingleQuoted(_ raw: String) -> String {
+        "'" + raw.replacingOccurrences(of: "'", with: "'\\''") + "'"
+    }
+
+    /// Quote a string for an AppleScript double-quoted literal.
+    static func appleScriptString(_ raw: String) -> String {
+        "\"" + raw
             .replacingOccurrences(of: "\\", with: "\\\\")
             .replacingOccurrences(of: "\"", with: "\\\"")
-            .replacingOccurrences(of: "$", with: "\\$")
-            .replacingOccurrences(of: "`", with: "\\`")
+            + "\""
     }
 }

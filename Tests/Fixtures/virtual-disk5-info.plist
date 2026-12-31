@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>BusProtocol</key>
+	<string>Disk Image</string>
+	<key>DeviceIdentifier</key>
+	<string>disk5</string>
+	<key>Internal</key>
+	<false/>
+	<key>MediaName</key>
+	<string>Disk Image</string>
+	<key>RemovableMedia</key>
+	<true/>
+	<key>Size</key>
+	<integer>8000000000</integer>
+	<key>VirtualOrPhysical</key>
+	<string>Virtual</string>
+</dict>
+</plist>

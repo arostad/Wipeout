@@ -7,7 +7,7 @@ set -euo pipefail
 cd "$(dirname "$0")"
 
 # ==============================================================
-VERSION="0.4.19"     # <-- BUMP THIS each change
+VERSION="0.4.20"     # <-- BUMP THIS each change
 #   patch +1  small change or fix
 #   minor +1  new feature, reset patch to 10
 # ==============================================================
@@ -36,7 +36,7 @@ enum BuildInfo {
 }
 VERSRC
 
-SOURCES=(Disk.swift FormatRunner.swift UpdateChecker.swift UI.swift Version.swift)
+SOURCES=(Sources/WipeoutCore/Disk.swift Sources/WipeoutCore/FormatRunner.swift UpdateChecker.swift UI.swift Version.swift)
 for f in "${SOURCES[@]}"; do
   [ -f "$f" ] || { echo "missing source: $f"; exit 1; }
 done
@@ -49,10 +49,18 @@ compile() {
   echo "compiling ${arch}..."
   swiftc -O -parse-as-library \
     -target "${arch}-apple-macos${MIN_MACOS}" \
+    -framework DiskArbitration \
+    -framework IOKit \
     -o "$out" "${SOURCES[@]}"
 }
 
 compile arm64 "${APP_DIR}/Contents/MacOS/${BIN_NAME}"
+swiftc -O -parse-as-library \
+  -target "arm64-apple-macos${MIN_MACOS}" \
+  -framework DiskArbitration \
+  -framework IOKit \
+  -o "${APP_DIR}/Contents/MacOS/wipeout-id" \
+  Sources/WipeoutCore/Disk.swift SerialTool.swift
 
 cat > "${APP_DIR}/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>

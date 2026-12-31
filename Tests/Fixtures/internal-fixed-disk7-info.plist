@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>BusProtocol</key>
+	<string>PCI-Express</string>
+	<key>DeviceIdentifier</key>
+	<string>disk7</string>
+	<key>DiskUUID</key>
+	<string>INTERNAL-1111-2222-3333-444444444444</string>
+	<key>Internal</key>
+	<true/>
+	<key>MediaName</key>
+	<string>APPLE SSD AP0512</string>
+	<key>RemovableMedia</key>
+	<false/>
+	<key>Size</key>
+	<integer>500000000000</integer>
+	<key>SolidState</key>
+	<true/>
+	<key>VirtualOrPhysical</key>
+	<string>Physical</string>
+</dict>
+</plist>

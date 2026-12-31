@@ -1,0 +1,578 @@
+import DiskArbitration
+import Foundation
+import IOKit
+
+// MARK: - Shell helper
+
+@discardableResult
+func shell(_ path: String, _ args: [String], environment: [String: String]? = nil) -> (status: Int32, out: Data, err: String) {
+    let p = Process()
+    p.executableURL = URL(fileURLWithPath: path)
+    p.arguments = args
+    if let environment {
+        var merged = ProcessInfo.processInfo.environment
+        for (key, value) in environment { merged[key] = value }
+        p.environment = merged
+    }
+    let outPipe = Pipe()
+    let errPipe = Pipe()
+    p.standardOutput = outPipe
+    p.standardError = errPipe
+    do {
+        try p.run()
+    } catch {
+        return (-1, Data(), "launch failed: \(error.localizedDescription)")
+    }
+    let outData = outPipe.fileHandleForReading.readDataToEndOfFile()
+    let errData = errPipe.fileHandleForReading.readDataToEndOfFile()
+    p.waitUntilExit()
+    return (p.terminationStatus, outData, String(data: errData, encoding: .utf8) ?? "")
+}
+
+func plist(_ data: Data) -> [String: Any]? {
+    guard let obj = try? PropertyListSerialization.propertyList(from: data, format: nil) else { return nil }
+    return obj as? [String: Any]
+}
+
+// MARK: - Model
+
+enum DiskCategory: Int, Comparable, CaseIterable {
+    case usb = 0
+    case sdCard = 1
+    case externalOther = 2
+    case internalDisk = 3
+
+    var title: String {
+        switch self {
+        case .usb: return "USB"
+        case .sdCard: return "SD"
+        case .externalOther: return "EXT"
+        case .internalDisk: return "INT"
+        }
+    }
+
+    static func < (lhs: DiskCategory, rhs: DiskCategory) -> Bool { lhs.rawValue < rhs.rawValue }
+}
+
+struct Disk: Identifiable, Hashable {
+    let id: String            // "disk4"
+    let mediaName: String     // "SanDisk Ultra Media"
+    let sizeBytes: Int64
+    let busProtocol: String   // "USB", "Secure Digital", "PCI-Express", ...
+    let isInternal: Bool
+    let isRemovable: Bool
+    let isSolidState: Bool
+    let isBootDisk: Bool
+    let volumeNames: [String]
+    let category: DiskCategory
+    /// Disk UUID from `diskutil info -plist`, recorded at scan time. Empty when the device reports none.
+    let diskUUID: String
+    /// Media UUID from `diskutil info -plist`, recorded at scan time. Empty when the device reports none.
+    let mediaUUID: String
+    /// Hardware serial from diskutil or IORegistry, recorded at scan time. Empty when none is reported.
+    let serial: String
+
+    /// Stable identity captured at scan time: UUIDs, serial, size, and media name.
+    var identityKey: String {
+        "\(diskUUID)|\(mediaUUID)|\(serial)|\(sizeBytes)|\(mediaName)"
+    }
+
+    /// A disk UUID, media UUID, or hardware serial. Size and media name alone are not enough.
+    var hasStableIdentity: Bool {
+        !diskUUID.isEmpty || !mediaUUID.isEmpty || !serial.isEmpty
+    }
+
+    /// Human-readable stable identifier for the confirmation alert.
+    var stableIDLabel: String {
+        if !diskUUID.isEmpty { return "Disk UUID \(diskUUID)" }
+        if !mediaUUID.isEmpty { return "Media UUID \(mediaUUID)" }
+        if !serial.isEmpty { return "Serial \(serial)" }
+        return "none"
+    }
+
+    /// Internal fixed disks are never formattable. Internal removable media
+    /// (built-in SD reader) is the only allowed internal case.
+    var isInternalFixed: Bool { isInternal && !isRemovable }
+
+    var canWipe: Bool { !isBootDisk && !isInternalFixed && hasStableIdentity }
+
+    var devNode: String { "/dev/\(id)" }
+    var rawDevNode: String { "/dev/r\(id)" }
+
+    var sizeString: String {
+        let f = ByteCountFormatter()
+        f.countStyle = .file
+        f.allowedUnits = [.useGB, .useTB, .useMB]
+        return f.string(fromByteCount: sizeBytes)
+    }
+
+    var volumeSummary: String {
+        if volumeNames.isEmpty { return "no readable volumes" }
+        return volumeNames.joined(separator: ", ")
+    }
+
+    var menuLabel: String {
+        let body = "\(category.title) · \(id) · \(sizeString) · \(mediaName) [\(volumeSummary)]"
+        if isBootDisk { return "** SYSTEM DISK ** · \(body)" }
+        return body
+    }
+
+    var detailLine: String {
+        "\(devNode)  |  \(busProtocol)  |  \(isInternal ? "internal" : "external")"
+            + "  |  \(isRemovable ? "removable" : "fixed")"
+            + "  |  \(isSolidState ? "solid-state" : "rotational/unknown")"
+    }
+}
+
+// MARK: - Scanner
+
+enum DiskScanner {
+
+    static func scan() -> [Disk] {
+        let listed = shell("/usr/sbin/diskutil", ["list", "-plist", "physical"])
+        let listedAll = shell("/usr/sbin/diskutil", ["list", "-plist"])
+        var infoByIdent: [String: Data] = [:]
+        if let root = plist(listed.out) {
+            for ident in root["WholeDisks"] as? [String] ?? [] {
+                let r = shell("/usr/sbin/diskutil", ["info", "-plist", "/dev/\(ident)"])
+                if r.status == 0 { infoByIdent[ident] = r.out }
+            }
+        }
+        var bootPlists: [Data] = []
+        for mount in ["/", "/System/Volumes/Data"] {
+            let r = shell("/usr/sbin/diskutil", ["info", "-plist", mount])
+            if r.status == 0 { bootPlists.append(r.out) }
+        }
+        return scan(listPlist: listed.out, infoPlists: infoByIdent, bootMountPlists: bootPlists, allDisksPlist: listedAll.out)
+            .map(diskWithLiveSerial)
+    }
+
+    /// Parse recorded `diskutil` plists. Used by the live scanner and by tests.
+    static func scan(listPlist: Data, infoPlists: [String: Data], bootMountPlists: [Data], allDisksPlist: Data? = nil) -> [Disk] {
+        let bootWholes = bootWholeDisks(from: bootMountPlists)
+        var volumesByDisk: [String: [String]] = [:]
+        var wholeDisks: [String] = []
+
+        if let root = plist(listPlist) {
+            wholeDisks = root["WholeDisks"] as? [String] ?? []
+            volumesByDisk = volumeNames(from: root)
+        }
+        if let allDisksPlist, let allRoot = plist(allDisksPlist) {
+            let apfsNames = apfsVolumeNamesByPhysicalDisk(from: allRoot)
+            for (ident, names) in apfsNames {
+                var existing = volumesByDisk[ident] ?? []
+                for name in names where !existing.contains(name) {
+                    existing.append(name)
+                }
+                volumesByDisk[ident] = existing
+            }
+        }
+
+        var result: [Disk] = []
+        for ident in wholeDisks {
+            guard let infoData = infoPlists[ident],
+                  let disk = disk(from: infoData,
+                                  ident: ident,
+                                  volumes: volumesByDisk[ident] ?? [],
+                                  bootWholes: bootWholes) else { continue }
+            result.append(disk)
+        }
+
+        return result.sorted {
+            if $0.category != $1.category { return $0.category < $1.category }
+            return numericSuffix($0.id) < numericSuffix($1.id)
+        }
+    }
+
+    /// Result of applying a Rescan or post-Eject refresh to the current pick.
+    struct RescanSelection: Equatable {
+        let selectedID: String
+        let selectedIdentity: String
+        /// True when a previous pick was dropped because the disk changed or vanished.
+        let clearedBecauseChanged: Bool
+    }
+
+    /// Keep the current pick only when the same identity is still present.
+    /// A swapped disk under the same BSD name clears the selection and does not
+    /// auto-pick a replacement. An empty previous selection may still auto-pick.
+    static func selectionAfterManualRescan(
+        previousID: String,
+        previousIdentity: String,
+        disks: [Disk],
+        showInternal: Bool
+    ) -> RescanSelection {
+        let visible = disks.filter { showInternal || !$0.isInternal }
+        if previousID.isEmpty {
+            let pick = firstWipeableID(in: visible)
+            let identity = visible.first(where: { $0.id == pick })?.identityKey ?? ""
+            return RescanSelection(selectedID: pick, selectedIdentity: identity, clearedBecauseChanged: false)
+        }
+        if let current = visible.first(where: { $0.id == previousID }),
+           !previousIdentity.isEmpty,
+           current.identityKey == previousIdentity {
+            return RescanSelection(selectedID: previousID, selectedIdentity: previousIdentity, clearedBecauseChanged: false)
+        }
+        return RescanSelection(selectedID: "", selectedIdentity: "", clearedBecauseChanged: true)
+    }
+
+    /// After Show internal disks changes: keep a still-visible pick, otherwise
+    /// select a wipeable disk. Never auto-select a disk that cannot be wiped.
+    static func selectionAfterVisibilityChange(
+        previousID: String,
+        previousIdentity: String,
+        disks: [Disk],
+        showInternal: Bool
+    ) -> RescanSelection {
+        let visible = disks.filter { showInternal || !$0.isInternal }
+        if let current = visible.first(where: { $0.id == previousID }) {
+            return RescanSelection(
+                selectedID: current.id,
+                selectedIdentity: current.identityKey,
+                clearedBecauseChanged: false
+            )
+        }
+        let pick = firstWipeableID(in: visible)
+        let identity = visible.first(where: { $0.id == pick })?.identityKey ?? ""
+        return RescanSelection(selectedID: pick, selectedIdentity: identity, clearedBecauseChanged: false)
+    }
+
+    /// First disk that can actually be wiped. Empty when every visible disk is blocked.
+    static func firstWipeableID(in disks: [Disk]) -> String {
+        disks.first(where: { $0.canWipe })?.id ?? ""
+    }
+
+    private static func volumeNames(from root: [String: Any]) -> [String: [String]] {
+        var volumesByDisk: [String: [String]] = [:]
+        if let all = root["AllDisksAndPartitions"] as? [[String: Any]] {
+            for entry in all {
+                guard let ident = entry["DeviceIdentifier"] as? String else { continue }
+                var names: [String] = []
+                if let parts = entry["Partitions"] as? [[String: Any]] {
+                    names += parts.compactMap { $0["VolumeName"] as? String }
+                }
+                if let apfs = entry["APFSVolumes"] as? [[String: Any]] {
+                    names += apfs.compactMap { $0["VolumeName"] as? String }
+                }
+                volumesByDisk[ident] = names
+            }
+        }
+        return volumesByDisk
+    }
+
+    /// APFS volume names live on the synthesized container, not the physical disk.
+    static func apfsVolumeNamesByPhysicalDisk(from root: [String: Any]) -> [String: [String]] {
+        var out: [String: [String]] = [:]
+        guard let all = root["AllDisksAndPartitions"] as? [[String: Any]] else { return out }
+        for entry in all {
+            guard let stores = entry["APFSPhysicalStores"] as? [[String: Any]],
+                  let volumes = entry["APFSVolumes"] as? [[String: Any]] else { continue }
+            var names: [String] = []
+            for volume in volumes {
+                if (volume["OSInternal"] as? Bool) == true { continue }
+                if let name = volume["VolumeName"] as? String, !name.isEmpty, !names.contains(name) {
+                    names.append(name)
+                }
+            }
+            for store in stores {
+                guard let dev = (store["DeviceIdentifier"] as? String) ?? (store["APFSPhysicalStore"] as? String) else { continue }
+                let wholeIdent = whole(dev)
+                var existing = out[wholeIdent] ?? []
+                for name in names where !existing.contains(name) {
+                    existing.append(name)
+                }
+                out[wholeIdent] = existing
+            }
+        }
+        return out
+    }
+
+    static func disk(from infoData: Data, ident: String, volumes: [String], bootWholes: Set<String>) -> Disk? {
+        guard let d = plist(infoData) else { return nil }
+        if (d["VirtualOrPhysical"] as? String) == "Virtual" { return nil }
+
+        let size = (d["Size"] as? NSNumber)?.int64Value
+            ?? (d["TotalSize"] as? NSNumber)?.int64Value
+            ?? 0
+        if size <= 0 { return nil }
+
+        let rawProto = ((d["BusProtocol"] as? String) ?? "").trimmingCharacters(in: .whitespaces)
+        let proto = rawProto.isEmpty ? "Unknown" : rawProto
+        let isInternal = (d["Internal"] as? Bool) ?? false
+        let removable = (d["RemovableMedia"] as? Bool)
+            ?? (d["Removable"] as? Bool)
+            ?? (d["RemovableMediaOrExternalDevice"] as? Bool)
+            ?? false
+        let ssd = (d["SolidState"] as? Bool) ?? false
+        let media = (d["MediaName"] as? String)
+            ?? (d["IORegistryEntryName"] as? String)
+            ?? "Unknown device"
+        let diskUUID = (d["DiskUUID"] as? String) ?? ""
+        let mediaUUID = (d["MediaUUID"] as? String) ?? ""
+        let serial = serialFromInfo(d)
+
+        let category: DiskCategory
+        let protoLower = proto.lowercased()
+        if protoLower == "usb" && !isInternal {
+            category = .usb
+        } else if protoLower.contains("secure digital") || media.lowercased().contains("sd card") {
+            category = .sdCard
+        } else if !isInternal {
+            category = .externalOther
+        } else {
+            category = .internalDisk
+        }
+
+        return Disk(id: ident,
+                    mediaName: media.trimmingCharacters(in: .whitespaces),
+                    sizeBytes: size,
+                    busProtocol: proto,
+                    isInternal: isInternal,
+                    isRemovable: removable,
+                    isSolidState: ssd,
+                    isBootDisk: bootWholes.contains(ident),
+                    volumeNames: volumes,
+                    category: category,
+                    diskUUID: diskUUID,
+                    mediaUUID: mediaUUID,
+                    serial: serial)
+    }
+
+    static func diskWithLiveSerial(_ disk: Disk) -> Disk {
+        if !disk.serial.isEmpty { return disk }
+        let live = hardwareSerial(bsdName: disk.id)
+        if live.isEmpty { return disk }
+        return Disk(id: disk.id,
+                    mediaName: disk.mediaName,
+                    sizeBytes: disk.sizeBytes,
+                    busProtocol: disk.busProtocol,
+                    isInternal: disk.isInternal,
+                    isRemovable: disk.isRemovable,
+                    isSolidState: disk.isSolidState,
+                    isBootDisk: disk.isBootDisk,
+                    volumeNames: disk.volumeNames,
+                    category: disk.category,
+                    diskUUID: disk.diskUUID,
+                    mediaUUID: disk.mediaUUID,
+                    serial: live)
+    }
+
+    static func serialFromInfo(_ d: [String: Any]) -> String {
+        let keys = ["SerialNumber", "Serial Number", "USB Serial Number", "Serial"]
+        for key in keys {
+            if let value = d[key] as? String {
+                let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmed.isEmpty { return trimmed }
+            }
+        }
+        return ""
+    }
+
+    /// Walk IORegistry from the BSD media node to the first hardware serial.
+    static func hardwareSerial(bsdName: String) -> String {
+        guard let matching = IOBSDNameMatching(kIOMainPortDefault, 0, bsdName) else { return "" }
+        var service = IOServiceGetMatchingService(kIOMainPortDefault, matching)
+        while service != 0 {
+            if let serial = serialProperty(service) {
+                IOObjectRelease(service)
+                return serial
+            }
+            var parent: io_registry_entry_t = 0
+            let kr = IORegistryEntryGetParentEntry(service, kIOServicePlane, &parent)
+            IOObjectRelease(service)
+            if kr != KERN_SUCCESS { break }
+            service = parent
+        }
+        return ""
+    }
+
+    private static func serialProperty(_ service: io_registry_entry_t) -> String? {
+        let keys = ["USB Serial Number", "Serial Number", "kUSBSerialNumberString", "Serial"]
+        for key in keys {
+            if let cf = IORegistryEntryCreateCFProperty(service, key as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue() {
+                if let value = cf as? String {
+                    let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !trimmed.isEmpty { return trimmed }
+                }
+            }
+        }
+        if let cf = IORegistryEntryCreateCFProperty(service, "Device Characteristics" as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue(),
+           let dict = cf as? [String: Any],
+           let value = dict["Serial Number"] as? String {
+            let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty { return trimmed }
+        }
+        return nil
+    }
+
+    /// Re-read the live disk and abort if it is gone, swapped, internal, or a system disk.
+    /// Returns nil when the scanned identity still matches and the disk is safe to target.
+    static func verifyTarget(_ disk: Disk) -> String? {
+        let r = shell("/usr/sbin/diskutil", ["info", "-plist", disk.devNode])
+        let infoData = r.status == 0 ? r.out : nil
+        var liveSerial = ""
+        if let infoData, let d = plist(infoData) {
+            liveSerial = serialFromInfo(d)
+        }
+        if liveSerial.isEmpty {
+            liveSerial = hardwareSerial(bsdName: disk.id)
+        }
+        return verifyTarget(disk, infoData: infoData, bootWholes: bootWholeDisks(), liveSerial: liveSerial)
+    }
+
+    /// Empty or missing identifiers never count as a match. When both sides
+    /// lack UUIDs, the hardware serial must be present and equal.
+    static func stableIdentityMatches(_ disk: Disk, diskUUID: String, mediaUUID: String, serial: String) -> Bool {
+        if !disk.diskUUID.isEmpty || !diskUUID.isEmpty {
+            if disk.diskUUID.isEmpty || diskUUID.isEmpty || disk.diskUUID != diskUUID {
+                return false
+            }
+        }
+        if !disk.mediaUUID.isEmpty || !mediaUUID.isEmpty {
+            if disk.mediaUUID.isEmpty || mediaUUID.isEmpty || disk.mediaUUID != mediaUUID {
+                return false
+            }
+        }
+        let scannedHasUUID = !disk.diskUUID.isEmpty || !disk.mediaUUID.isEmpty
+        let liveHasUUID = !diskUUID.isEmpty || !mediaUUID.isEmpty
+        if !scannedHasUUID || !liveHasUUID {
+            return !disk.serial.isEmpty && !serial.isEmpty && disk.serial == serial
+        }
+        if !disk.serial.isEmpty || !serial.isEmpty {
+            return !disk.serial.isEmpty && !serial.isEmpty && disk.serial == serial
+        }
+        return true
+    }
+
+    /// Pure identity check over recorded `diskutil info -plist` data.
+    /// `infoData` is nil when the disk is gone. `liveSerial` is the serial read
+    /// from the plist or IORegistry at check time.
+    static func verifyTarget(_ disk: Disk, infoData: Data?, bootWholes: Set<String>, liveSerial: String = "") -> String? {
+        guard let infoData, let d = plist(infoData) else {
+            return "\(disk.devNode) disappeared. Rescan and pick the drive again."
+        }
+        if (d["VirtualOrPhysical"] as? String) == "Virtual" {
+            return "\(disk.devNode) is no longer a physical disk."
+        }
+
+        let size = (d["Size"] as? NSNumber)?.int64Value
+            ?? (d["TotalSize"] as? NSNumber)?.int64Value
+            ?? 0
+        let media = ((d["MediaName"] as? String)
+            ?? (d["IORegistryEntryName"] as? String)
+            ?? "Unknown device").trimmingCharacters(in: .whitespaces)
+        let diskUUID = (d["DiskUUID"] as? String) ?? ""
+        let mediaUUID = (d["MediaUUID"] as? String) ?? ""
+        var serial = serialFromInfo(d)
+        if serial.isEmpty { serial = liveSerial.trimmingCharacters(in: .whitespacesAndNewlines) }
+        let isInternal = (d["Internal"] as? Bool) ?? false
+        let removable = (d["RemovableMedia"] as? Bool)
+            ?? (d["Removable"] as? Bool)
+            ?? (d["RemovableMediaOrExternalDevice"] as? Bool)
+            ?? false
+
+        if !disk.hasStableIdentity || (diskUUID.isEmpty && mediaUUID.isEmpty && serial.isEmpty) {
+            return "\(disk.devNode) has no stable identifier (disk UUID, media UUID, or hardware serial)."
+        }
+        if !stableIdentityMatches(disk, diskUUID: diskUUID, mediaUUID: mediaUUID, serial: serial) {
+            return "\(disk.devNode) is not the same device that was selected."
+        }
+        if size != disk.sizeBytes {
+            return "\(disk.devNode) size changed since it was selected."
+        }
+        if media != disk.mediaName {
+            return "\(disk.devNode) media name changed since it was selected."
+        }
+        if bootWholes.contains(disk.id) {
+            return "\(disk.devNode) backs the running system."
+        }
+        if isInternal && !removable {
+            return "\(disk.devNode) is an internal fixed disk."
+        }
+        return nil
+    }
+
+    /// Every whole disk that backs "/" — these are hard-blocked in the UI.
+    static func bootWholeDisks() -> Set<String> {
+        var bootPlists: [Data] = []
+        for mount in ["/", "/System/Volumes/Data"] {
+            let r = shell("/usr/sbin/diskutil", ["info", "-plist", mount])
+            if r.status == 0 { bootPlists.append(r.out) }
+        }
+        return bootWholeDisks(from: bootPlists)
+    }
+
+    static func bootWholeDisks(from bootMountPlists: [Data]) -> Set<String> {
+        var out = Set<String>()
+        for data in bootMountPlists {
+            guard let d = plist(data) else { continue }
+            if let parent = d["ParentWholeDisk"] as? String { out.insert(whole(parent)) }
+            if let ident = d["DeviceIdentifier"] as? String { out.insert(whole(ident)) }
+            if let stores = d["APFSPhysicalStores"] as? [[String: Any]] {
+                for s in stores {
+                    if let dev = (s["APFSPhysicalStore"] as? String) ?? (s["DeviceIdentifier"] as? String) {
+                        out.insert(whole(dev))
+                    }
+                }
+            }
+        }
+        return out
+    }
+
+    /// "disk0s2" -> "disk0"
+    private static func whole(_ ident: String) -> String {
+        var result = ""
+        var seenDigit = false
+        for ch in ident {
+            if ch.isNumber { seenDigit = true; result.append(ch); continue }
+            if seenDigit { break }
+            result.append(ch)
+        }
+        return result.isEmpty ? ident : result
+    }
+
+    private static func numericSuffix(_ ident: String) -> Int {
+        Int(ident.drop(while: { !$0.isNumber })) ?? 0
+    }
+}
+
+// MARK: - DiskArbitration attach / detach
+
+/// Refreshes the disk list when a disk appears or disappears.
+final class DiskAppearanceMonitor: ObservableObject {
+    @Published private(set) var generation: Int = 0
+
+    private var session: DASession?
+    private var pending: DispatchWorkItem?
+
+    func start() {
+        guard session == nil else { return }
+        guard let session = DASessionCreate(kCFAllocatorDefault) else { return }
+        self.session = session
+        DASessionSetDispatchQueue(session, DispatchQueue.main)
+        let context = Unmanaged.passUnretained(self).toOpaque()
+        DARegisterDiskAppearedCallback(session, nil, { _, context in
+            guard let context else { return }
+            Unmanaged<DiskAppearanceMonitor>.fromOpaque(context).takeUnretainedValue().schedule()
+        }, context)
+        DARegisterDiskDisappearedCallback(session, nil, { _, context in
+            guard let context else { return }
+            Unmanaged<DiskAppearanceMonitor>.fromOpaque(context).takeUnretainedValue().schedule()
+        }, context)
+    }
+
+    deinit {
+        pending?.cancel()
+        if let session {
+            DASessionSetDispatchQueue(session, nil)
+        }
+    }
+
+    private func schedule() {
+        pending?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            self?.generation += 1
+        }
+        pending = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35, execute: work)
+    }
+}

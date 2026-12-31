@@ -15,8 +15,13 @@ concurrency:
 jobs:
   build:
     runs-on: macos-latest
+    env:
+      WIPEOUT_SKIP_UPDATE_PING: "1"
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Run tests
+        run: swift test
 
       - name: Build Apple Silicon app
         run: ./build.sh
@@ -103,6 +108,7 @@ jobs:
             legacy-Wipeout.app.zip.sha256
             version.txt
           if-no-files-found: error
+          retention-days: 1
 
   release:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'

@@ -17,7 +17,7 @@ App created by [Andy Rostad](https://github.com/arostad).  Released under the [M
 - **No password prompt** — Runs as you. macOS only asks for an administrator password if a drive actually needs it.
 - **Live console** — Plain-English steps, color-coded by severity, with the raw `diskutil` output a click away.
 - **Eject when done** — After a successful format, the button turns into Eject.
-- **Built-in safeguards** — Blocks the Mac's boot disk and hides other internal disks unless you opt in.
+- **Built-in safeguards** — Blocks the Mac's boot disk and every internal fixed disk. Show internal disks can reveal those disks, but they cannot be formatted. The only internal media that can be wiped is removable media, such as a card in the built-in SD reader.
 - **Clean volume labels** — Sanitizes the label for the selected filesystem.
 
 ## Download
@@ -26,6 +26,10 @@ App created by [Andy Rostad](https://github.com/arostad).  Released under the [M
 
 Apple Silicon only. GitHub Actions rebuilds this download on every push to `main`. Unzip to get `wipeout.app`.
 
+wipeout is not signed or notarized by Apple. To open it the first time, Control-click `wipeout.app`, choose Open, then Open again. You can also open System Settings > Privacy & Security and click Open Anyway.
+
 > wipeout destroys the selected disk. The Mac's boot disk is blocked.
+
+The in-app update check sends no personal data. Only the country and region the request came from is counted.
 
 The About wordmark uses [Plus Jakarta Sans](https://github.com/tokotype/PlusJakartaSans) SemiBold (SIL OFL 1.1) by Tokotype.
