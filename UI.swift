@@ -917,9 +917,10 @@ struct ContentView: View {
     }
 
     /// After a successful format, reload volume labels from diskutil and keep
-    /// the same disk selected. Does not auto-pick a replacement, and does not
-    /// skip the later identity re-check.
-    private func refreshAfterSuccessfulFormat() {
+    /// the same disk selected. Retries briefly if the volume name is not
+    /// published yet. Does not auto-pick a replacement, and does not skip the
+    /// later identity re-check.
+    private func refreshAfterSuccessfulFormat(attempt: Int = 0) {
         guard let formatted = runner.readyDisk else { return }
         runner.refreshNTFSSupport()
         let found = DiskScanner.scan()
@@ -933,6 +934,15 @@ struct ContentView: View {
         selectedIdentity = result.selectedIdentity
         if result.clearedBecauseChanged {
             runner.appendLocal("The selected drive changed or was removed. Pick a drive again.")
+            return
+        }
+        guard !DiskScanner.postFormatVolumeLabelReady(formattedID: formatted.id, disks: found),
+              attempt < DiskScanner.postFormatRetryDelays.count else { return }
+        let delay = DiskScanner.postFormatRetryDelays[attempt]
+        let readyKey = runner.readyKey
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+            guard runner.readyKey == readyKey else { return }
+            refreshAfterSuccessfulFormat(attempt: attempt + 1)
         }
     }
 

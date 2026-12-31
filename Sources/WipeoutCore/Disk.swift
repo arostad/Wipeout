@@ -285,6 +285,25 @@ enum DiskScanner {
         )
     }
 
+    /// Short bounded backoff after a successful format. The volume name can
+    /// appear a moment after the wipe finishes, so one immediate scan is not enough.
+    static let postFormatRetryDelays: [TimeInterval] = [0.15, 0.35, 0.7]
+
+    /// True when the formatted disk is present and diskutil has published a volume name.
+    static func postFormatVolumeLabelReady(formattedID: String, disks: [Disk]) -> Bool {
+        guard let disk = disks.first(where: { $0.id == formattedID }) else { return false }
+        return !disk.volumeNames.isEmpty
+    }
+
+    /// Prefer the first scan that already shows the new volume name. If none
+    /// do, keep the last scan. Selection is applied separately and is unchanged.
+    static func postFormatScanToKeep(formattedID: String, attempts: [[Disk]]) -> [Disk] {
+        for scan in attempts where postFormatVolumeLabelReady(formattedID: formattedID, disks: scan) {
+            return scan
+        }
+        return attempts.last ?? []
+    }
+
     private static func volumeNames(from root: [String: Any]) -> [String: [String]] {
         var volumesByDisk: [String: [String]] = [:]
         if let all = root["AllDisksAndPartitions"] as? [[String: Any]] {
@@ -680,6 +699,11 @@ final class DiskAppearanceMonitor: ObservableObject {
             Unmanaged<DiskAppearanceMonitor>.fromOpaque(context).takeUnretainedValue().schedule()
         }, context)
         DARegisterDiskDisappearedCallback(session, nil, { _, context in
+            guard let context else { return }
+            Unmanaged<DiskAppearanceMonitor>.fromOpaque(context).takeUnretainedValue().schedule()
+        }, context)
+        // Mount and volume-name changes do not always look like appear/disappear.
+        DARegisterDiskDescriptionChangedCallback(session, nil, nil, { _, _, context in
             guard let context else { return }
             Unmanaged<DiskAppearanceMonitor>.fromOpaque(context).takeUnretainedValue().schedule()
         }, context)
