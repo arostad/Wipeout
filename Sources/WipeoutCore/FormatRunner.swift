@@ -458,6 +458,11 @@ final class FormatRunner: ObservableObject {
                   key: settingsKey, scriptURL: scriptURL, envURL: envURL, helperURL: helperURL,
                   environment: environment, elevated: false, attemptStartOffset: 0)
         startTail()
+        if dryRun {
+            emit(.info, "Dry run: nothing will be written, and no password is requested.")
+        } else {
+            emit(.info, "This format runs as you. External drives do not need an administrator password or Full Disk Access. A password is requested only if macOS refuses a diskutil step for lack of permission.")
+        }
         runAttempt()
     }
 
