@@ -867,6 +867,8 @@ struct ContentView: View {
         guard !didCheckForUpdates else { return }
         didCheckForUpdates = true
         guard checkAtLaunch else { return }
+        // Automated runs set WIPEOUT_SKIP_UPDATE_PING=1 and leave launch checks off.
+        guard !UpdateChecker.skipUpdatePing else { return }
         Task {
             let info = await UpdateChecker.check()
             if info.isNewer {
