@@ -542,7 +542,7 @@ enum DiskScanner {
         var serial = disk.serial
         var vendor = disk.vendor
         if !isUsableSerial(serial) {
-            serial = hardwareSerial(bsdName: disk.id)
+            serial = hardwareSerial(bsdName: disk.id, busProtocol: disk.busProtocol)
         }
         if vendor.isEmpty {
             vendor = hardwareVendor(bsdName: disk.id)
@@ -623,13 +623,18 @@ enum DiskScanner {
         var serial: String
     }
 
-    /// Walk IORegistry from the BSD media node. An SD card uses only the Card
-    /// Characteristics serial. If that node is missing, the serial is empty and
-    /// a parent serial is never used. USB disks still use the first hardware
-    /// serial on the path.
-    static func hardwareSerial(bsdName: String) -> String {
-        let nodes = registrySerialNodes(bsdName: bsdName)
-        if nodes.contains(where: { $0.hasCardCharacteristics }) || registryPathLooksLikeSD(bsdName: bsdName) {
+    /// Walk IORegistry from the BSD media node. Secure Digital uses only the
+    /// Card Characteristics serial. If that node is missing, the serial is
+    /// empty and a parent serial is never used. USB disks still use the first
+    /// hardware serial on the path.
+    static func hardwareSerial(bsdName: String, busProtocol: String) -> String {
+        serialForBusProtocol(registrySerialNodes(bsdName: bsdName), busProtocol: busProtocol)
+    }
+
+    /// Choose the serial from already-read registry nodes using the known bus protocol.
+    static func serialForBusProtocol(_ nodes: [RegistrySerialNode], busProtocol: String) -> String {
+        if busProtocol.lowercased().contains("secure digital")
+            || nodes.contains(where: { $0.hasCardCharacteristics }) {
             return serialFromRegistryNodes(nodes)
         }
         return firstSerialOnRegistryPath(nodes)
@@ -647,27 +652,6 @@ enum DiskScanner {
             return node.serial
         }
         return ""
-    }
-
-    private static func registryPathLooksLikeSD(bsdName: String) -> Bool {
-        guard let matching = IOBSDNameMatching(kIOMainPortDefault, 0, bsdName) else { return false }
-        var service = IOServiceGetMatchingService(kIOMainPortDefault, matching)
-        while service != 0 {
-            if let cf = IORegistryEntryCreateCFProperty(service, "IOClass" as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue(),
-               let name = cf as? String {
-                let lower = name.lowercased()
-                if lower.contains("sdxc") || lower.contains("sdcard") || lower.contains("secure digital") {
-                    IOObjectRelease(service)
-                    return true
-                }
-            }
-            var parent: io_registry_entry_t = 0
-            let kr = IORegistryEntryGetParentEntry(service, kIOServicePlane, &parent)
-            IOObjectRelease(service)
-            if kr != KERN_SUCCESS { break }
-            service = parent
-        }
-        return false
     }
 
     /// SD CID serial only. Empty when the card node is missing, or when that
@@ -806,7 +790,12 @@ enum DiskScanner {
         }
         liveSerial = usableSerial(liveSerial)
         if liveSerial.isEmpty {
-            liveSerial = hardwareSerial(bsdName: disk.id)
+            var liveProtocol = disk.busProtocol
+            if let infoData, let d = plist(infoData),
+               let proto = d["BusProtocol"] as? String, !proto.isEmpty {
+                liveProtocol = proto
+            }
+            liveSerial = hardwareSerial(bsdName: disk.id, busProtocol: liveProtocol)
         }
         if let duplicate = duplicateIdentityRefusal(disk, listing: liveDiskListing()) {
             return duplicate

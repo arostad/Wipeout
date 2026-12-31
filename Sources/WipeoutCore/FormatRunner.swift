@@ -1169,8 +1169,9 @@ final class FormatRunner: ObservableObject {
           media="${media%"${media##*[![:space:]]}"}"
           serial=$(plist_raw "$info" SerialNumber)
           if [ -z "$serial" ]; then serial=$(plist_raw "$info" "Serial Number"); fi
+          protocol=$(plist_raw "$info" BusProtocol)
           if [ -z "$serial" ] && [ -n "${WIPEOUT_ID_HELPER:-}" ] && [ -x "$WIPEOUT_ID_HELPER" ]; then
-            serial=$("$WIPEOUT_ID_HELPER" "$NAME" 2>/dev/null || true)
+            serial=$("$WIPEOUT_ID_HELPER" "$NAME" "$protocol" 2>/dev/null || true)
           fi
           case "$serial" in
             *[!0]*) ;;
@@ -1180,7 +1181,6 @@ final class FormatRunner: ObservableObject {
           removable=$(plist_raw "$info" RemovableMedia)
           if [ -z "$removable" ]; then removable=$(plist_raw "$info" Removable); fi
           ejectable=$(plist_raw "$info" Ejectable)
-          protocol=$(plist_raw "$info" BusProtocol)
           if [ -z "$uuid" ] && [ -z "$media_uuid" ] && [ -z "$serial" ]; then
             err "Refused: ${NAME} has no stable identifier (disk UUID, media UUID, or hardware serial)."
             exit 24

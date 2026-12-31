@@ -845,6 +845,29 @@ final class WipeoutTests: XCTestCase {
         XCTAssertFalse(DiskScanner.isUsableSerial("0"))
         XCTAssertFalse(DiskScanner.isUsableSerial("0000"))
 
+        let parentOnly: [DiskScanner.RegistrySerialNode] = [
+            .init(hasCardCharacteristics: false, serial: ""),
+            .init(hasCardCharacteristics: false, serial: "READER-SERIAL"),
+        ]
+        XCTAssertEqual(
+            DiskScanner.serialForBusProtocol(parentOnly, busProtocol: "Secure Digital"),
+            ""
+        )
+        XCTAssertEqual(
+            DiskScanner.serialForBusProtocol(parentOnly, busProtocol: "USB"),
+            "READER-SERIAL"
+        )
+        XCTAssertEqual(
+            DiskScanner.serialForBusProtocol(
+                [
+                    .init(hasCardCharacteristics: true, serial: "926"),
+                    .init(hasCardCharacteristics: false, serial: "READER-SERIAL"),
+                ],
+                busProtocol: "Secure Digital"
+            ),
+            "926"
+        )
+
         let missing = DiskScanner.cidSerialFromRegistryNodes([
             .init(hasCardCharacteristics: false, serial: ""),
             .init(hasCardCharacteristics: false, serial: "READER-SERIAL"),
