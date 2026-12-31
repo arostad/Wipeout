@@ -664,8 +664,11 @@ struct ContentView: View {
                         .font(.caption)
                         .foregroundColor(ok ? .wipeoutSuccess : .wipeoutError)
                 }
-                OrangeCheckbox(title: "Show details", isOn: $showDetails)
-                    .help("Show the raw diskutil output")
+                OrangeCheckbox(
+                    title: "Show details",
+                    isOn: $showDetails,
+                    helpText: "Show the commands and full output in the console."
+                )
                 Button("Copy") {
                     NSPasteboard.general.clearContents()
                     NSPasteboard.general.setString(runner.console, forType: .string)
@@ -1186,12 +1189,18 @@ struct PrimaryButtonStyle: ButtonStyle {
 struct OrangeCheckbox: View {
     let title: String
     @Binding var isOn: Bool
+    var helpText: String? = nil
     @Environment(\.isEnabled) private var isEnabled
 
     var body: some View {
-        OrangeCheckboxRepresentable(title: title, isOn: $isOn, isEnabled: isEnabled)
+        let box = OrangeCheckboxRepresentable(title: title, isOn: $isOn, isEnabled: isEnabled, helpText: helpText)
             .fixedSize()
             .opacity(isEnabled ? 1 : 0.5)
+        if let helpText, !helpText.isEmpty {
+            box.help(helpText)
+        } else {
+            box
+        }
     }
 }
 
@@ -1199,6 +1208,7 @@ private struct OrangeCheckboxRepresentable: NSViewRepresentable {
     let title: String
     @Binding var isOn: Bool
     var isEnabled: Bool
+    var helpText: String?
 
     func makeNSView(context: Context) -> OrangeCheckboxNSView {
         let view = OrangeCheckboxNSView()
@@ -1213,9 +1223,13 @@ private struct OrangeCheckboxRepresentable: NSViewRepresentable {
         view.onToggle = { isOn.toggle() }
         view.invalidateIntrinsicContentSize()
         view.needsDisplay = true
+        view.toolTip = helpText
         view.setAccessibilityTitle(title)
         view.setAccessibilityValue(NSNumber(value: isOn))
         view.setAccessibilityEnabled(isEnabled)
+        if let helpText, !helpText.isEmpty {
+            view.setAccessibilityHelp(helpText)
+        }
     }
 }
 
