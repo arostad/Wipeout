@@ -1218,6 +1218,100 @@ final class WipeoutTests: XCTestCase {
         return try XCTUnwrap(DiskScanner.disk(from: data, ident: "disk8", volumes: [], bootWholes: []))
     }
 
+    func testWeakSerialScriptUsesRegistryVendorWhenDiskutilHasNone() throws {
+        let plistDisk = try XCTUnwrap(DiskScanner.disk(
+            from: try fixture("weak-usb-no-vendor-info.plist"),
+            ident: "disk5",
+            volumes: [],
+            bootWholes: []
+        ))
+        XCTAssertEqual(plistDisk.vendor, "")
+        XCTAssertTrue(plistDisk.hasWeakIdentity)
+
+        // The app resolves vendor from IORegistry when diskutil publishes none.
+        let resolved = Disk(
+            id: plistDisk.id,
+            mediaName: plistDisk.mediaName,
+            sizeBytes: plistDisk.sizeBytes,
+            busProtocol: plistDisk.busProtocol,
+            isInternal: plistDisk.isInternal,
+            isRemovable: plistDisk.isRemovable,
+            isEjectable: plistDisk.isEjectable,
+            isSolidState: plistDisk.isSolidState,
+            isBootDisk: plistDisk.isBootDisk,
+            volumeNames: plistDisk.volumeNames,
+            category: plistDisk.category,
+            diskUUID: plistDisk.diskUUID,
+            mediaUUID: plistDisk.mediaUUID,
+            serial: plistDisk.serial,
+            vendor: "SanDisk",
+            model: plistDisk.model
+        )
+
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("wipeout-vendor-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let infoPath = dir.appendingPathComponent("disk5.plist")
+        try fixture("weak-usb-no-vendor-info.plist").write(to: infoPath)
+        let stub = dir.appendingPathComponent("diskutil")
+        let stubBody = """
+        #!/bin/bash
+        if [ "$1" = "info" ] && [ "$2" = "-plist" ]; then
+          if [ "$3" = "/dev/disk5" ] || [ "$3" = "disk5" ]; then
+            cat \(FormatRunner.shellSingleQuoted(infoPath.path))
+            exit 0
+          fi
+          exit 1
+        fi
+        if [ "$1" = "list" ]; then
+          echo "stub list"
+          exit 0
+        fi
+        echo "unexpected diskutil $*" >&2
+        exit 1
+        """
+        try stubBody.write(to: stub, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: stub.path)
+
+        let helper = dir.appendingPathComponent("wipeout-id")
+        let helperBody = """
+        #!/bin/bash
+        if [ "$1" = "vendor" ]; then
+          echo SanDisk
+          exit 0
+        fi
+        echo 12345678ACF2
+        """
+        try helperBody.write(to: helper, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: helper.path)
+
+        let scriptURL = dir.appendingPathComponent("wipeout.sh")
+        let logURL = dir.appendingPathComponent("wipeout.log")
+        try FormatRunner.scriptBody(diskutilPath: stub.path).write(to: scriptURL, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: scriptURL.path)
+
+        var env = FormatRunner.scriptEnvironment(
+            disk: resolved,
+            fs: .exfat,
+            volumeName: "USB",
+            dryRun: true,
+            deepWipe: false,
+            scheme: "MBR",
+            logPath: logURL.path
+        )
+        env["WIPEOUT_ID_HELPER"] = helper.path
+        XCTAssertEqual(env["WIPEOUT_WEAK"], "1")
+        XCTAssertEqual(env["WIPEOUT_VENDOR"], "SanDisk")
+
+        let result = shell("/bin/bash", [scriptURL.path], environment: env)
+        let log = (try? String(contentsOf: logURL, encoding: .utf8)) ?? ""
+        XCTAssertEqual(result.status, 0, "status \(result.status) log:\n\(log)\nstderr:\n\(result.err)")
+        XCTAssertFalse(log.contains("is not the same device that was selected."), log)
+        XCTAssertTrue(FormatRunner.scriptBody().contains("\"$WIPEOUT_ID_HELPER\" vendor"))
+    }
+
     func testVendorKeysUseTheLiveUSBRegistryNames() throws {
         XCTAssertEqual(
             DiskScanner.vendorFromInfo(["USB Vendor Name": "SanDisk"]),

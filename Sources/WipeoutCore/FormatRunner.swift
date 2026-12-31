@@ -328,8 +328,8 @@ final class FormatRunner: ObservableObject {
         "~/Library/Application Support/Wipeout/Shell.efi"
     }
 
-    /// Copy the serial helper next to the staged script so the elevated re-check
-    /// can read the same IORegistry serial as the app.
+    /// Copy the identity helper next to the staged script so the elevated re-check
+    /// can read the same IORegistry serial and vendor as the app.
     static func stageSerialHelper(beside scriptURL: URL) -> URL? {
         let candidates = [
             Bundle.main.bundleURL.appendingPathComponent("Contents/MacOS/wipeout-id"),
@@ -1098,6 +1098,9 @@ final class FormatRunner: ObservableObject {
           if [ "$EXPECT_WEAK" = "1" ]; then
             vendor=$(plist_raw "$info" "USB Vendor Name")
             if [ -z "$vendor" ]; then vendor=$(plist_raw "$info" kUSBVendorString); fi
+            if [ -z "$vendor" ] && [ -n "${WIPEOUT_ID_HELPER:-}" ] && [ -x "$WIPEOUT_ID_HELPER" ]; then
+              vendor=$("$WIPEOUT_ID_HELPER" vendor "$NAME" 2>/dev/null || true)
+            fi
             if [ "$size" != "$SIZE" ] || [ "$media" != "$EXPECT_MODEL" ] || [ "$vendor" != "$EXPECT_VENDOR" ]; then
               err "Refused: ${NAME} is not the same device that was selected."
               exit 21
