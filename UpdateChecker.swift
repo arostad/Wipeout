@@ -268,7 +268,7 @@ enum UpdateChecker {
     static func downloadAndRestart(
         progress: UpdateInstallProgressHandler? = nil
     ) async throws {
-        let target = Bundle.main.bundleURL.standardizedFileURL
+        let target = AppBundleRename.resolvedRunningBundleURL()
         guard target.pathExtension.lowercased() == "app" else {
             throw UpdateError.message("Could not resolve the running app bundle.")
         }
@@ -277,7 +277,7 @@ enum UpdateChecker {
         let identifier = UUID().uuidString.lowercased()
         let (zip, expectedHash) = try await downloadVerifiedZip(to: parent, progress: progress)
         let pendingRoot = parent.appendingPathComponent(".Wipeout-update-\(identifier).new", isDirectory: true)
-        let destination = parent.appendingPathComponent("wipeout.app", isDirectory: true).standardizedFileURL
+        let destination = AppBundleRename.installDestination(forRunningBundle: target)
 
         do {
             try FileManager.default.createDirectory(
@@ -519,24 +519,13 @@ enum UpdateChecker {
         throw UpdateError.message("The downloaded update did not match its checksum. The update was not installed.")
     }
 
-    /// Accept either wipeout.app or Wipeout.app from the unpacked zip.
+    /// Accept either Wipeout.app or wipeout.app from the unpacked zip.
     private static func findPackedApp(in directory: URL) throws -> URL {
-        let items = try FileManager.default.contentsOfDirectory(
-            at: directory,
-            includingPropertiesForKeys: [.isDirectoryKey],
-            options: []
-        )
-        let matches = items.filter { url in
-            url.pathExtension.lowercased() == "app"
-                && url.deletingPathExtension().lastPathComponent.lowercased() == "wipeout"
+        do {
+            return try AppBundleRename.findPackedApp(in: directory)
+        } catch {
+            throw UpdateError.message("The downloaded update did not contain Wipeout.app.")
         }
-        guard !matches.isEmpty else {
-            throw UpdateError.message("The downloaded update did not contain wipeout.app.")
-        }
-        if let exact = matches.first(where: { $0.lastPathComponent == "wipeout.app" }) {
-            return exact
-        }
-        return matches[0]
     }
 
     private static func sha256(of url: URL) throws -> String {
@@ -611,7 +600,7 @@ enum UpdateChecker {
         /bin/mv "$WIPEOUT_TARGET" "$WIPEOUT_BACKUP" 2>/dev/null ||
           fail_update "The installed application could not be moved."
 
-        # Install as wipeout.app in the same folder. On case-insensitive APFS,
+        # Install as Wipeout.app in the same folder. On case-insensitive APFS,
         # Wipeout.app and wipeout.app share one directory entry; moving the
         # running bundle to the backup name first frees that entry. If a
         # case-only rename is still needed, go through a temporary name.

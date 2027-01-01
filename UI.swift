@@ -8,6 +8,10 @@ struct WipeoutApp: App {
 
     init() {
         Wordmark.registerBundledFont()
+        AppBundleRename.renameLowercaseBundleIfNeeded(at: Bundle.main.bundleURL) { message in
+            NSLog("%@", message)
+            FileHandle.standardError.write(Data((message + "\n").utf8))
+        }
     }
 
     var body: some Scene {
