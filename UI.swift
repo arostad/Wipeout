@@ -12,15 +12,18 @@ struct WipeoutApp: App {
             FileHandle.standardError.write(Data((message + "\n").utf8))
         }
         Wordmark.registerBundledFont()
+        AppIconPreference.migrateIfNeeded(defaults: .standard)
         // NSApp is still nil during App.init. The icon controller starts
         // once the first window appears.
     }
 
     var body: some Scene {
         WindowGroup("Wipeout Drive Formatter") {
-            ContentView()
-                .environmentObject(updateInstall)
-                .frame(minWidth: MainWindowMetrics.minWidth, minHeight: MainWindowMetrics.minHeight)
+            ThemedRoot {
+                ContentView()
+                    .environmentObject(updateInstall)
+                    .frame(minWidth: MainWindowMetrics.minWidth, minHeight: MainWindowMetrics.minHeight)
+            }
         }
         .defaultSize(width: MainWindowMetrics.minWidth, height: MainWindowMetrics.minHeight)
         .windowResizability(.contentMinSize)
@@ -28,11 +31,112 @@ struct WipeoutApp: App {
         .commands { AboutCommands() }
 
         Window("About Wipeout", id: "about") {
-            AboutView()
-                .environmentObject(updateInstall)
+            ThemedRoot {
+                AboutView()
+                    .environmentObject(updateInstall)
+            }
         }
         .windowResizability(.contentSize)
         .defaultPosition(.center)
+
+        Settings {
+            ThemedRoot {
+                SettingsView()
+            }
+        }
+        .windowResizability(.contentSize)
+        .defaultSize(width: 380, height: 160)
+    }
+}
+
+/// Applies the saved Appearance choice to every Wipeout window immediately.
+private struct ThemedRoot<Content: View>: View {
+    @AppStorage(AppearancePreference.key) private var appearanceChoice = AppearancePreference.defaultChoice.rawValue
+    private let content: () -> Content
+
+    init(@ViewBuilder content: @escaping () -> Content) {
+        self.content = content
+    }
+
+    var body: some View {
+        content()
+            .preferredColorScheme(AppearancePreference.choice(fromRaw: appearanceChoice).colorScheme)
+            .onAppear {
+                AppearanceController.shared.applyCurrent()
+            }
+            .onChange(of: appearanceChoice) { _ in
+                AppearanceController.shared.applyCurrent()
+            }
+    }
+}
+
+private extension AppearanceChoice {
+    var colorScheme: ColorScheme? {
+        switch self {
+        case .dark: return .dark
+        case .light: return .light
+        case .auto: return nil
+        }
+    }
+}
+
+/// Sets NSApp.appearance so AppKit chrome follows Dark, Light, or Auto.
+final class AppearanceController {
+    static let shared = AppearanceController()
+
+    func applyCurrent() {
+        guard NSApp != nil else { return }
+        switch AppearancePreference.choice(from: .standard) {
+        case .dark:
+            NSApp.appearance = NSAppearance(named: .darkAqua)
+        case .light:
+            NSApp.appearance = NSAppearance(named: .aqua)
+        case .auto:
+            NSApp.appearance = nil
+        }
+    }
+}
+
+/// Opens the SwiftUI Settings scene so the toolbar button and Wipeout >
+/// Settings… share one window. macOS 13 uses `showSettingsWindow:`.
+enum SettingsWindow {
+    static func open() {
+        NSApplication.shared.activate(ignoringOtherApps: true)
+        if bringExistingToFront() { return }
+        _ = sendSettingsAction()
+        // sendAction can report success without showing the SwiftUI Settings
+        // scene. Invoke the Wipeout > Settings… item if the window is still missing.
+        DispatchQueue.main.async {
+            if bringExistingToFront() { return }
+            _ = clickSettingsMenuItem()
+        }
+    }
+
+    @discardableResult
+    private static func bringExistingToFront() -> Bool {
+        guard let window = NSApp.windows.first(where: {
+            $0.title.localizedCaseInsensitiveContains("Settings")
+                || $0.title.localizedCaseInsensitiveContains("Preferences")
+        }) else { return false }
+        window.makeKeyAndOrderFront(nil)
+        return true
+    }
+
+    @discardableResult
+    private static func sendSettingsAction() -> Bool {
+        if NSApp.sendAction(Selector(("showSettingsWindow:")), to: nil, from: nil) {
+            return true
+        }
+        return NSApp.sendAction(Selector(("showPreferencesWindow:")), to: nil, from: nil)
+    }
+
+    @discardableResult
+    private static func clickSettingsMenuItem() -> Bool {
+        guard let appMenu = NSApp.mainMenu?.items.first?.submenu else { return false }
+        guard let item = appMenu.items.first(where: {
+            $0.title.hasPrefix("Settings") || $0.title.hasPrefix("Preferences")
+        }), let action = item.action else { return false }
+        return NSApp.sendAction(action, to: item.target, from: item)
     }
 }
 
@@ -74,6 +178,7 @@ private enum MainWindowMetrics {
         for window in NSApp.windows {
             guard window.isVisible, !window.isSheet, window.canBecomeMain else { continue }
             if window.title.hasPrefix("About") { continue }
+            if window.title.localizedCaseInsensitiveContains("Settings") { continue }
             let isFormatter = window.title.contains("Drive Formatter")
                 || (window.title.isEmpty && window.styleMask.contains(.resizable))
             guard isFormatter else { continue }
@@ -296,7 +401,6 @@ private struct AboutView: View {
     @State private var checking = false
     @State private var updateAvailable = false
     @AppStorage(checkUpdatesAtLaunchKey) private var checkAtLaunch = true
-    @AppStorage(AppIconPreference.key) private var appIconChoice = AppIconChoice.automatic.rawValue
 
     private let sourceURL = URL(string: "https://github.com/arostad/Wipeout")!
     private let licenseURL = URL(string: "https://github.com/arostad/Wipeout/blob/main/LICENSE")!
@@ -339,19 +443,6 @@ private struct AboutView: View {
 
                 OrangeCheckbox(title: "Check for updates at launch (recommended)", isOn: $checkAtLaunch)
 
-                LabeledRow("App icon") {
-                    Picker("", selection: $appIconChoice) {
-                        ForEach(AppIconChoice.allCases) { choice in
-                            Text(choice.title).tag(choice.rawValue)
-                        }
-                    }
-                    .labelsHidden()
-                    .fixedSize()
-                    .onChange(of: appIconChoice) { _ in
-                        AppIconController.shared.applyCurrentChoice()
-                    }
-                }
-
                 Text("Each update check sends one anonymous request to the Wipeout update server. The server counts only the country and region the request came from, which gives me a rough idea of the app’s popularity (or lack thereof). Your IP address is never stored. To avoid counting repeat checks, the server keeps a one-way scrambled code for up to one day, then deletes it. No cookies, telemetry, or lasting identifiers are used.")
                     .font(.caption)
                     .foregroundColor(.secondary)
@@ -367,9 +458,6 @@ private struct AboutView: View {
                 }
             }
             .padding(20)
-            .onAppear {
-                AppIconController.shared.start()
-            }
 
             Divider()
 
@@ -422,6 +510,53 @@ private struct AboutView: View {
                 status = error.localizedDescription
                 checking = false
             }
+        }
+    }
+}
+
+/// App preferences. The Dock icon choice lives here; About no longer hosts it.
+private struct SettingsView: View {
+    @AppStorage(AppearancePreference.key) private var appearanceChoice = AppearancePreference.defaultChoice.rawValue
+    @AppStorage(AppIconPreference.key) private var appIconChoice = AppIconChoice.auto.rawValue
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(alignment: .firstTextBaseline, spacing: 10) {
+                Text("Appearance")
+                Picker("", selection: $appearanceChoice) {
+                    ForEach(AppearanceChoice.allCases) { choice in
+                        Text(choice.title).tag(choice.rawValue)
+                    }
+                }
+                .labelsHidden()
+                .fixedSize()
+                .onChange(of: appearanceChoice) { _ in
+                    AppearanceController.shared.applyCurrent()
+                }
+            }
+            HStack(alignment: .firstTextBaseline, spacing: 10) {
+                Text("App icon")
+                Picker("", selection: $appIconChoice) {
+                    ForEach(AppIconChoice.allCases) { choice in
+                        Text(choice.title).tag(choice.rawValue)
+                    }
+                }
+                .labelsHidden()
+                .fixedSize()
+                .onChange(of: appIconChoice) { _ in
+                    AppIconController.shared.applyCurrentChoice()
+                }
+            }
+            Text("Notifications always use your system icon style.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize()
+        }
+        .padding(20)
+        .fixedSize()
+        .onAppear {
+            AppearanceController.shared.applyCurrent()
+            AppIconController.shared.start()
         }
     }
 }
@@ -741,9 +876,9 @@ struct ContentView: View {
         .padding(16)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .toolbar {
-            // About is always in the trailing-most slot so the compact
-            // title-bar height and the 760×684 window stay put. When an
-            // update exists, Update Available sits just to its left.
+            // Settings is always in the trailing-most slot so the compact
+            // title-bar height and the window stay put. About sits just to
+            // its left. When an update exists, Update Available sits left of About.
             // No empty placeholder (that drew a glass capsule on macOS 26).
             if #available(macOS 26.0, *) {
                 ToolbarItemGroup(placement: .primaryAction) {
@@ -790,6 +925,7 @@ struct ContentView: View {
             rescan()
             checkForUpdatesOnce()
             MainWindowMetrics.raiseSavedFrameIfNeeded()
+            AppearanceController.shared.applyCurrent()
             AppIconController.shared.start()
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
                 labelFocused = false
@@ -822,6 +958,7 @@ struct ContentView: View {
             updateToolbarButton(update)
         }
         aboutToolbarButton
+        settingsToolbarButton
     }
 
     @ViewBuilder
@@ -849,15 +986,28 @@ struct ContentView: View {
             openWindow(id: "about")
             NSApplication.shared.activate(ignoringOtherApps: true)
         } label: {
-            Label {
-                Text("About")
-            } icon: {
-                Image(systemName: "info.circle")
+            ToolbarIconLabel(title: "About", systemImage: "info.circle")
+        }
+        .help("About Wipeout")
+    }
+
+    @ViewBuilder
+    private var settingsToolbarButton: some View {
+        Group {
+            if #available(macOS 14.0, *) {
+                SettingsLink {
+                    ToolbarIconLabel(title: "Settings", systemImage: "gearshape")
+                }
+            } else {
+                Button {
+                    SettingsWindow.open()
+                } label: {
+                    ToolbarIconLabel(title: "Settings", systemImage: "gearshape")
+                }
             }
         }
-        .labelStyle(.titleAndIcon)
-        .help("About Wipeout")
-        // Trailing inset from the title-bar edge; About is always rightmost.
+        .help("Settings")
+        // Trailing inset from the title-bar edge; Settings is always rightmost.
         .padding(.trailing, 10)
     }
 
@@ -1135,6 +1285,24 @@ private struct OutcomeBanner: View {
     }
 }
 
+/// Shared About / Settings toolbar label. The icon-to-text gap is slightly
+/// tighter than the default Label spacing, and both buttons use the same value.
+private enum ToolbarLabelMetrics {
+    static let iconTextSpacing: CGFloat = 3
+}
+
+private struct ToolbarIconLabel: View {
+    let title: String
+    let systemImage: String
+
+    var body: some View {
+        HStack(alignment: .center, spacing: ToolbarLabelMetrics.iconTextSpacing) {
+            Image(systemName: systemImage)
+            Text(title)
+        }
+    }
+}
+
 /// Bundled icon images. About always uses the orange (light) squircle.
 enum AppIconImages {
     static var inApp: NSImage {
@@ -1145,6 +1313,11 @@ enum AppIconImages {
         image(named: variant == .dark ? "AppIcon-dark-squircle" : "AppIcon-light-squircle")
     }
 
+    /// Dock and Finder override plate on Apple's 1024 / 824 icon grid.
+    static func dock(for variant: AppIconVariant) -> NSImage? {
+        image(named: variant == .dark ? "AppIcon-dark-dock" : "AppIcon-light-dock")
+    }
+
     private static func image(named name: String) -> NSImage? {
         let url = AppBundleRename.resolvedRunningBundleURL()
             .appendingPathComponent("Contents/Resources/\(name).png")
@@ -1153,23 +1326,11 @@ enum AppIconImages {
     }
 }
 
-/// Writes the Finder custom icon through NSWorkspace and returns its Bool result.
-private final class WorkspaceFinderIconWriter: FinderIconWriting {
-    func setCustomIcon(_ variant: AppIconVariant?, bundlePath: String) -> Bool {
-        if let variant {
-            guard let image = AppIconImages.squircle(for: variant) else { return false }
-            return NSWorkspace.shared.setIcon(image, forFile: bundlePath, options: [])
-        }
-        return NSWorkspace.shared.setIcon(nil, forFile: bundlePath, options: [])
-    }
-}
-
-/// Applies the About "App icon" choice to the Dock and, when forced, Finder.
+/// Applies the Settings "App icon" choice to the running Dock icon only.
 final class AppIconController {
     static let shared = AppIconController()
 
-    private let finderWriter = WorkspaceFinderIconWriter()
-    private lazy var finderApplier = FinderIconApplier(writer: finderWriter) { message in
+    private lazy var leftoverCleanup = LegacyFinderIconCleanup { message in
         NSLog("%@", message)
         FileHandle.standardError.write(Data((message + "\n").utf8))
     }
@@ -1184,6 +1345,7 @@ final class AppIconController {
             return
         }
         started = true
+        leftoverCleanup.runOnce(bundlePath: AppBundleRename.resolvedRunningBundleURL().path)
         applyCurrentChoice()
         appearanceObserver = NSApp.observe(\.effectiveAppearance, options: [.new]) { [weak self] _, _ in
             DispatchQueue.main.async {
@@ -1202,20 +1364,15 @@ final class AppIconController {
     func applyCurrentChoice() {
         guard NSApp != nil else { return }
         let choice = AppIconPreference.choice(from: .standard)
-        let systemIsDark = NSApp.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        let systemIsDark = AppIconPreference.systemAppearanceIsDark()
         let variant = AppIconPreference.resolvedVariant(choice: choice, systemIsDark: systemIsDark)
         let layered = ProcessInfo.processInfo.operatingSystemVersion.majorVersion >= 26
 
-        if AppIconPreference.usesSystemLayeredDockIcon(choice: choice, supportsLayeredIcon: layered) {
+        if AppIconPreference.usesSystemDockIcon(choice: choice, supportsLayeredIcon: layered) {
             NSApp.applicationIconImage = nil
-        } else if let image = AppIconImages.squircle(for: variant) {
+        } else if let image = AppIconImages.dock(for: variant) {
             NSApp.applicationIconImage = image
         }
-
-        // Dock first, so a Finder write that cannot happen still leaves the
-        // running app on the chosen icon.
-        let bundle = AppBundleRename.resolvedRunningBundleURL()
-        finderApplier.apply(choice: choice, variant: variant, bundlePath: bundle.path)
     }
 }
 
@@ -1298,13 +1455,15 @@ private func dynamicColor(light: UInt32, dark: UInt32) -> Color {
 
 extension Color {
     /// Icon orange. Checkbox fills, button edges.
-    static let wipeoutAccent = dynamicColor(light: 0xFE5000, dark: 0xFE5000)
+    static let wipeoutAccent = dynamicColor(light: WipeoutPalette.accent, dark: WipeoutPalette.accent)
     /// Deeper icon orange for fills behind white text (5.0:1 with white).
-    static let wipeoutAccentFill = dynamicColor(light: 0xC93F00, dark: 0xC93F00)
+    static let wipeoutAccentFill = dynamicColor(light: WipeoutPalette.accentFill, dark: WipeoutPalette.accentFill)
+    /// Accent text. Deeper orange on light, lighter orange on dark.
+    static let wipeoutAccentText = dynamicColor(light: WipeoutPalette.accentTextLight, dark: WipeoutPalette.accentTextDark)
     /// Warnings are yellow so they never read as the accent orange.
-    static let wipeoutWarning = dynamicColor(light: 0xB88A00, dark: 0xFFD60A)
-    static let wipeoutSuccess = dynamicColor(light: 0x248A3D, dark: 0x30D158)
-    static let wipeoutError = dynamicColor(light: 0xD70015, dark: 0xFF453A)
+    static let wipeoutWarning = dynamicColor(light: WipeoutPalette.warningTextLight, dark: WipeoutPalette.warningTextDark)
+    static let wipeoutSuccess = dynamicColor(light: WipeoutPalette.successTextLight, dark: WipeoutPalette.successTextDark)
+    static let wipeoutError = dynamicColor(light: WipeoutPalette.errorTextLight, dark: WipeoutPalette.errorTextDark)
 }
 
 /// Filled orange primary button. Ignores the system accent color on purpose.

@@ -7,7 +7,7 @@ set -euo pipefail
 cd "$(dirname "$0")"
 
 # ==============================================================
-VERSION="0.4.24"     # <-- BUMP THIS each change
+VERSION="0.4.25"     # <-- BUMP THIS each change
 #   patch +1  small change or fix
 #   minor +1  new feature, reset patch to 10
 # ==============================================================
@@ -36,7 +36,7 @@ enum BuildInfo {
 }
 VERSRC
 
-SOURCES=(Sources/WipeoutCore/Disk.swift Sources/WipeoutCore/FormatRunner.swift Sources/WipeoutCore/ZeroPassProgress.swift Sources/WipeoutCore/DeepWipeEstimate.swift Sources/WipeoutCore/JobSupport.swift Sources/WipeoutCore/UpdatePing.swift Sources/WipeoutCore/AppBundleRename.swift Sources/WipeoutCore/AppIconPreference.swift Sources/WipeoutCore/FinderIconOverride.swift UpdateChecker.swift UI.swift Version.swift)
+SOURCES=(Sources/WipeoutCore/Disk.swift Sources/WipeoutCore/FormatRunner.swift Sources/WipeoutCore/ZeroPassProgress.swift Sources/WipeoutCore/DeepWipeEstimate.swift Sources/WipeoutCore/JobSupport.swift Sources/WipeoutCore/UpdatePing.swift Sources/WipeoutCore/AppBundleRename.swift Sources/WipeoutCore/AppIconPreference.swift Sources/WipeoutCore/AppearancePreference.swift Sources/WipeoutCore/FinderIconOverride.swift Sources/WipeoutCore/WipeoutPalette.swift UpdateChecker.swift UI.swift Version.swift)
 for f in "${SOURCES[@]}"; do
   [ -f "$f" ] || { echo "missing source: $f"; exit 1; }
 done
@@ -52,6 +52,7 @@ compile() {
     -framework DiskArbitration \
     -framework IOKit \
     -framework UserNotifications \
+    -framework AppKit \
     -o "$out" "${SOURCES[@]}"
 }
 
@@ -118,8 +119,8 @@ else
   echo "warning: no icon found - bundle will use the generic app icon"
 fi
 
-# Runtime images for the in-app orange icon and the Orange / Black override.
-for name in AppIcon-light AppIcon-dark AppIcon-light-squircle AppIcon-dark-squircle; do
+# Runtime images for the in-app orange icon and the Light / Dark Dock plates.
+for name in AppIcon-light AppIcon-dark AppIcon-light-squircle AppIcon-dark-squircle AppIcon-light-dock AppIcon-dark-dock; do
   src="icon/runtime/${name}.png"
   if [ ! -f "$src" ]; then
     echo "error: missing $src" >&2

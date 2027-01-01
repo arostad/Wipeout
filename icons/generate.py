@@ -90,6 +90,48 @@ def apply_squircle(image: Image.Image) -> Image.Image:
     return rgba
 
 
+# Apple's macOS icon grid: 1024 canvas, 824 body, 100 px margin, 185.4 radius.
+DOCK_CANVAS = 1024
+DOCK_BODY = 824
+DOCK_INSET = (DOCK_CANVAS - DOCK_BODY) // 2
+DOCK_RADIUS = 185.4
+
+
+def macos_dock_body_mask(size: int = DOCK_BODY) -> Image.Image:
+    """Rounded-rect mask for the 824 px icon body."""
+    scale = 4
+    big = size * scale
+    mask = Image.new("L", (big, big), 0)
+    draw = ImageDraw.Draw(mask)
+    radius = DOCK_RADIUS * (size / DOCK_BODY) * scale
+    draw.rounded_rectangle([0, 0, big - 1, big - 1], radius=radius, fill=255)
+    return mask.resize((size, size), Image.Resampling.LANCZOS)
+
+
+def apply_macos_dock_grid(image: Image.Image) -> Image.Image:
+    """Place artwork on Apple's Dock/Finder grid, with margin and drop shadow."""
+    from PIL import ImageFilter
+
+    body = image.convert("RGBA").resize((DOCK_BODY, DOCK_BODY), Image.Resampling.LANCZOS)
+    mask = macos_dock_body_mask(DOCK_BODY)
+    body.putalpha(mask)
+
+    canvas = Image.new("RGBA", (DOCK_CANVAS, DOCK_CANVAS), (0, 0, 0, 0))
+
+    def stamp_shadow(offset_y: int, blur: float, opacity: float) -> None:
+        shadow = Image.new("RGBA", (DOCK_CANVAS, DOCK_CANVAS), (0, 0, 0, 0))
+        blob = Image.new("RGBA", (DOCK_BODY, DOCK_BODY), (0, 0, 0, 255))
+        blob.putalpha(mask.point(lambda alpha: int(round(alpha * opacity))))
+        shadow.paste(blob, (DOCK_INSET, DOCK_INSET + offset_y), blob)
+        canvas.alpha_composite(shadow.filter(ImageFilter.GaussianBlur(radius=blur)))
+
+    # Contact edge, then the softer key shadow. Both stay inside the 100 px margin.
+    stamp_shadow(offset_y=4, blur=6, opacity=0.28)
+    stamp_shadow(offset_y=12, blur=16, opacity=0.30)
+    canvas.paste(body, (DOCK_INSET, DOCK_INSET), body)
+    return canvas
+
+
 def svg_for(variant: str, size: int) -> Path:
     small = size in SMALL_PX or size <= 64
     name = f"Wipeout-{variant}{'-small' if small else ''}.svg"
@@ -326,13 +368,16 @@ def main() -> None:
         # transparent pixels outside the squircle.
         save_png(apply_squircle(frame), ICONSET / filename)
 
-    # Runtime images: full-bleed for the system mask, squircle for in-app / overrides.
+    # Runtime images: full-bleed for the system mask, squircle for in-app,
+    # and Apple-grid plates for the Dock / Finder override.
     runtime = REPO / "icon" / "runtime"
     runtime.mkdir(parents=True, exist_ok=True)
     save_png(light_1024.convert("RGB"), runtime / "AppIcon-light.png")
     save_png(dark_1024.convert("RGB"), runtime / "AppIcon-dark.png")
     save_png(light_squircle, runtime / "AppIcon-light-squircle.png")
     save_png(dark_squircle, runtime / "AppIcon-dark-squircle.png")
+    save_png(apply_macos_dock_grid(light_1024), runtime / "AppIcon-light-dock.png")
+    save_png(apply_macos_dock_grid(dark_1024), runtime / "AppIcon-dark-dock.png")
 
     save_png(
         render_svg(SOURCE / "Wipeout-profile-light.svg", 2048).convert("RGB"),
