@@ -162,6 +162,21 @@ final class UpdateStandardTests: XCTestCase {
         XCTAssertTrue(UpdatePing.userAgent.hasPrefix("Wipeout"))
     }
 
+    func testAboutPrivacyDisclaimerMatchesStandardV0176() throws {
+        let ui = try String(
+            contentsOf: URL(fileURLWithPath: #filePath)
+                .deletingLastPathComponent()
+                .deletingLastPathComponent()
+                .appendingPathComponent("UI.swift"),
+            encoding: .utf8
+        )
+        let required = "Each update check sends one anonymous request to the Wipeout update server. The server counts only the country and region the request came from, which gives me a rough idea of the app’s popularity (or lack thereof). Your IP address is never stored. To avoid counting repeat checks, the server keeps a one-way scrambled code for up to one day, then deletes it. No cookies, telemetry, or lasting identifiers are used."
+        let old = "Each update check sends one anonymous request to the Wipeout update server. It counts only the country and region the request came from, for a rough guesstimate of the app’s popularity (or lack thereof) for my own curiosity. Your IP address is never stored; to avoid counting repeat checks, the server keeps a one-way scrambled code for up to one day, then deletes it. No identifiers, cookies, or telemetry are used."
+        XCTAssertTrue(ui.contains(required), "About privacy disclaimer must match standard v0.1.76 exactly")
+        XCTAssertFalse(ui.contains(old), "About privacy disclaimer still has the old wording")
+        XCTAssertFalse(ui.contains("guesstimate"), "About privacy disclaimer still uses the old guesstimate wording")
+    }
+
     func testFreshInstallChecksForUpdatesAtLaunch() {
         XCTAssertNil(defaults.object(forKey: UpdateLaunchPreference.key))
         XCTAssertTrue(UpdateLaunchPreference.shouldCheckAtLaunch(

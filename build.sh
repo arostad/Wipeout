@@ -1,19 +1,19 @@
 #!/bin/bash
-# Builds wipeout.app from the .swift files next to this script.
-#   ./build.sh                 -> ./build/wipeout.app  (Apple Silicon)
+# Builds Wipeout.app from the .swift files next to this script.
+#   ./build.sh                 -> ./build/Wipeout.app  (Apple Silicon)
 #   INSTALL=1 ./build.sh       -> also copies the bundle to ~/Applications
 set -euo pipefail
 
 cd "$(dirname "$0")"
 
 # ==============================================================
-VERSION="0.4.21"     # <-- BUMP THIS each change
+VERSION="0.4.22"     # <-- BUMP THIS each change
 #   patch +1  small change or fix
 #   minor +1  new feature, reset patch to 10
 # ==============================================================
 
 BIN_NAME="wipeout"
-APP_NAME="wipeout.app"
+APP_NAME="Wipeout.app"
 BUNDLE_ID="co.dataspike.wipeout"
 MIN_MACOS="13.0"
 AUTHOR="Andy Rostad"
@@ -36,7 +36,7 @@ enum BuildInfo {
 }
 VERSRC
 
-SOURCES=(Sources/WipeoutCore/Disk.swift Sources/WipeoutCore/FormatRunner.swift Sources/WipeoutCore/UpdatePing.swift UpdateChecker.swift UI.swift Version.swift)
+SOURCES=(Sources/WipeoutCore/Disk.swift Sources/WipeoutCore/FormatRunner.swift Sources/WipeoutCore/UpdatePing.swift Sources/WipeoutCore/AppBundleRename.swift UpdateChecker.swift UI.swift Version.swift)
 for f in "${SOURCES[@]}"; do
   [ -f "$f" ] || { echo "missing source: $f"; exit 1; }
 done
@@ -67,8 +67,8 @@ cat > "${APP_DIR}/Contents/Info.plist" <<PLIST
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-    <key>CFBundleName</key><string>wipeout</string>
-    <key>CFBundleDisplayName</key><string>wipeout</string>
+    <key>CFBundleName</key><string>Wipeout</string>
+    <key>CFBundleDisplayName</key><string>Wipeout</string>
     <key>CFBundleExecutable</key><string>${BIN_NAME}</string>
     <key>CFBundleIdentifier</key><string>${BUNDLE_ID}</string>
     <key>CFBundlePackageType</key><string>APPL</string>
@@ -130,7 +130,7 @@ if [ "${INSTALL:-0}" = "1" ]; then
   mkdir -p "${HOME}/Applications"
   dest="${HOME}/Applications/${APP_NAME}"
   # On case-insensitive APFS, Wipeout.app and wipeout.app are the same path.
-  # Move any existing case-variant aside first, then copy the new lowercase name.
+  # Move any existing case-variant aside first, then copy the capitalised name.
   if [ -e "$dest" ]; then
     staging="${HOME}/Applications/.wipeout-install-$$"
     mv "$dest" "$staging"

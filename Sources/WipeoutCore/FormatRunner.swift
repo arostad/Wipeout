@@ -315,9 +315,12 @@ final class FormatRunner: ObservableObject {
     }
 
     /// Where the UEFI shell payload lives: bundle Resources first, then Application Support.
-    static func shellBinaryURL() -> URL? {
-        if let r = Bundle.main.resourceURL?.appendingPathComponent("Shell.efi"),
-           FileManager.default.fileExists(atPath: r.path) { return r }
+    static func shellBinaryURL(
+        bundleURL: URL = AppBundleRename.resolvedRunningBundleURL()
+    ) -> URL? {
+        let bundled = bundleURL
+            .appendingPathComponent("Contents/Resources/Shell.efi")
+        if FileManager.default.fileExists(atPath: bundled.path) { return bundled }
         let support = FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent("Library/Application Support/Wipeout/Shell.efi")
         if FileManager.default.fileExists(atPath: support.path) { return support }
@@ -330,10 +333,12 @@ final class FormatRunner: ObservableObject {
 
     /// Copy the identity helper next to the staged script so the elevated re-check
     /// can read the same IORegistry serial and vendor as the app.
-    static func stageSerialHelper(beside scriptURL: URL) -> URL? {
+    static func stageSerialHelper(
+        beside scriptURL: URL,
+        bundleURL: URL = AppBundleRename.resolvedRunningBundleURL()
+    ) -> URL? {
         let candidates = [
-            Bundle.main.bundleURL.appendingPathComponent("Contents/MacOS/wipeout-id"),
-            URL(fileURLWithPath: CommandLine.arguments[0]).deletingLastPathComponent().appendingPathComponent("wipeout-id"),
+            bundleURL.appendingPathComponent("Contents/MacOS/wipeout-id"),
         ]
         guard let source = candidates.first(where: { FileManager.default.isExecutableFile(atPath: $0.path) }) else {
             return nil
@@ -951,7 +956,7 @@ final class FormatRunner: ObservableObject {
                     if ns.code == NSFileWriteNoPermissionError || ns.code == 513 || ns.code == 1 {
                         blocked = true
                         out.append((.error, "macOS blocked writing to the removable volume."))
-                        out.append((.warning, "Allow wipeout under Privacy & Security > Files and Folders > Removable Volumes, then run again. The drive is already formatted, so a rerun only re-stages the files."))
+                        out.append((.warning, "Allow Wipeout under Privacy & Security > Files and Folders > Removable Volumes, then run again. The drive is already formatted, so a rerun only re-stages the files."))
                     } else {
                         out.append((.error, "Staging failed: \(error.localizedDescription)"))
                     }
@@ -1349,7 +1354,7 @@ final class FormatRunner: ObservableObject {
           refuse_duplicates
         }
 
-        echo "=== wipeout $(date '+%Y-%m-%d %H:%M:%S') ($(id -un)) ==="
+        echo "=== Wipeout $(date '+%Y-%m-%d %H:%M:%S') ($(id -un)) ==="
         info "Target: $NAME ($MEDIA, $SIZESTR) -> $FRIENDLY ($SCHEME), label $VOLNAME"
         if [ "$UEFI" -eq 1 ]; then info "Mode: UEFI shell boot media"; fi
         if [ "$DEEP" -eq 1 ]; then info "Mode: deep wipe (full zero pass)"; fi

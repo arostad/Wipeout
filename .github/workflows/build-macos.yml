@@ -20,6 +20,19 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
+      - name: Check About privacy disclaimer
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          text = Path("UI.swift").read_text()
+          required = "Each update check sends one anonymous request to the Wipeout update server. The server counts only the country and region the request came from, which gives me a rough idea of the app’s popularity (or lack thereof). Your IP address is never stored. To avoid counting repeat checks, the server keeps a one-way scrambled code for up to one day, then deletes it. No cookies, telemetry, or lasting identifiers are used."
+          old = "Each update check sends one anonymous request to the Wipeout update server. It counts only the country and region the request came from, for a rough guesstimate of the app’s popularity (or lack thereof) for my own curiosity. Your IP address is never stored; to avoid counting repeat checks, the server keeps a one-way scrambled code for up to one day, then deletes it. No identifiers, cookies, or telemetry are used."
+          assert required in text, "About privacy disclaimer must match standard v0.1.76 exactly"
+          assert old not in text, "About privacy disclaimer still has the old wording"
+          assert "guesstimate" not in text, "About privacy disclaimer still uses the old guesstimate wording"
+          print("ok About privacy disclaimer matches standard v0.1.76")
+          PY
+
       - name: Run tests
         run: swift test
 
@@ -29,21 +42,11 @@ jobs:
       - name: Zip app bundle
         run: |
           set -euo pipefail
-          test -d build/wipeout.app
-          # Unique working names: macos-latest is case-insensitive APFS, so
-          # wipeout.app.zip and Wipeout.app.zip cannot both exist on this runner.
-          # The release job (Linux) renames them to the published names.
-          ditto -c -k --sequesterRsrc --keepParent build/wipeout.app current-wipeout.app.zip
-
-          # Legacy zip for 0.4.15 and older updaters: they require a top-level
-          # entry literally named Wipeout.app. Case-rename the bundle via a
-          # temporary name, zip, then rename back.
-          staging="build/.legacy-bundle-rename-$$"
-          mv build/wipeout.app "$staging"
-          mv "$staging" build/Wipeout.app
-          ditto -c -k --sequesterRsrc --keepParent build/Wipeout.app legacy-Wipeout.app.zip
-          mv build/Wipeout.app "$staging"
-          mv "$staging" build/wipeout.app
+          test -d build/Wipeout.app
+          # GitHub Release asset names are case-insensitive, so the published
+          # archive is Wipeout.app.zip. GitHub also serves those bytes at
+          # wipeout.app.zip for 0.4.16 and later updaters.
+          ditto -c -k --sequesterRsrc --keepParent build/Wipeout.app Wipeout.app.zip
 
       - name: Create update metadata
         run: |
@@ -51,11 +54,8 @@ jobs:
           VERSION=$(awk -F'"' '/^VERSION="/ { print $2; exit }' build.sh)
           test -n "$VERSION"
           printf '%s' "$VERSION" > version.txt
-          # Sidecars use the published filenames, which old and new updaters expect.
-          HASH=$(shasum -a 256 current-wipeout.app.zip | awk '{ print tolower($1) }')
-          printf '%s  wipeout.app.zip' "$HASH" > current-wipeout.app.zip.sha256
-          LEGACY_HASH=$(shasum -a 256 legacy-Wipeout.app.zip | awk '{ print tolower($1) }')
-          printf '%s  Wipeout.app.zip' "$LEGACY_HASH" > legacy-Wipeout.app.zip.sha256
+          HASH=$(shasum -a 256 Wipeout.app.zip | awk '{ print tolower($1) }')
+          printf '%s  Wipeout.app.zip' "$HASH" > Wipeout.app.zip.sha256
 
       - name: Verify update zip contract
         run: |
@@ -63,38 +63,28 @@ jobs:
           import hashlib, plistlib, zipfile
           from pathlib import Path
 
-          def check(zip_path, top, executable):
-              zf = zipfile.ZipFile(zip_path)
-              names = zf.namelist()
-              tops = {n.split("/")[0] for n in names}
-              assert tops == {top}, f"{zip_path}: top-level {tops}, expected {{{top}}}"
-              exe = f"{top}/Contents/MacOS/{executable}"
-              plist_name = f"{top}/Contents/Info.plist"
-              assert exe in names, f"{zip_path}: missing {exe}"
-              assert plist_name in names, f"{zip_path}: missing Info.plist"
-              plist = plistlib.loads(zf.read(plist_name))
-              assert plist.get("CFBundleExecutable") == executable, plist.get("CFBundleExecutable")
-              assert plist.get("CFBundleShortVersionString") == Path("version.txt").read_text()
-              print(f"ok {zip_path}: top={top} exe={executable} entries={len(names)}")
+          zip_path = "Wipeout.app.zip"
+          top = "Wipeout.app"
+          executable = "wipeout"
+          zf = zipfile.ZipFile(zip_path)
+          names = zf.namelist()
+          tops = {n.split("/")[0] for n in names}
+          assert tops == {top}, f"{zip_path}: top-level {tops}, expected {{{top}}}"
+          exe = f"{top}/Contents/MacOS/{executable}"
+          plist_name = f"{top}/Contents/Info.plist"
+          assert exe in names, f"{zip_path}: missing {exe}"
+          assert plist_name in names, f"{zip_path}: missing Info.plist"
+          plist = plistlib.loads(zf.read(plist_name))
+          assert plist.get("CFBundleExecutable") == executable, plist.get("CFBundleExecutable")
+          assert plist.get("CFBundleIdentifier") == "co.dataspike.wipeout"
+          assert plist.get("CFBundleShortVersionString") == Path("version.txt").read_text()
+          print(f"ok {zip_path}: top={top} exe={executable} entries={len(names)}")
 
-          check("current-wipeout.app.zip", "wipeout.app", "wipeout")
-          check("legacy-Wipeout.app.zip", "Wipeout.app", "wipeout")
-
-          pairs = (
-              ("current-wipeout.app.zip", "current-wipeout.app.zip.sha256", "wipeout.app.zip"),
-              ("legacy-Wipeout.app.zip", "legacy-Wipeout.app.zip.sha256", "Wipeout.app.zip"),
-          )
-          for zip_name, sidecar_name, published_name in pairs:
-              actual = hashlib.sha256(Path(zip_name).read_bytes()).hexdigest()
-              sidecar = Path(sidecar_name).read_text().strip().split()
-              assert sidecar[0].lower() == actual, (sidecar_name, sidecar[0], actual)
-              assert sidecar[-1] == published_name, sidecar
-              print(f"ok {sidecar_name} matches and names {published_name}")
-
-          h1 = hashlib.sha256(Path("current-wipeout.app.zip").read_bytes()).hexdigest()
-          h2 = hashlib.sha256(Path("legacy-Wipeout.app.zip").read_bytes()).hexdigest()
-          assert h1 != h2, "expected the legacy zip to hash differently"
-          print("ok zip hashes differ")
+          actual = hashlib.sha256(Path(zip_path).read_bytes()).hexdigest()
+          sidecar = Path("Wipeout.app.zip.sha256").read_text().strip().split()
+          assert sidecar[0].lower() == actual, sidecar
+          assert sidecar[-1] == "Wipeout.app.zip", sidecar
+          print("ok Wipeout.app.zip.sha256 matches and names Wipeout.app.zip")
           PY
 
       - name: Upload artifact
@@ -102,10 +92,8 @@ jobs:
         with:
           name: wipeout-macOS-arm64
           path: |
-            current-wipeout.app.zip
-            current-wipeout.app.zip.sha256
-            legacy-Wipeout.app.zip
-            legacy-Wipeout.app.zip.sha256
+            Wipeout.app.zip
+            Wipeout.app.zip.sha256
             version.txt
           if-no-files-found: error
           retention-days: 1
@@ -125,16 +113,14 @@ jobs:
       # GitHub Release asset names and /releases/download/latest/ URLs are
       # case-insensitive, so wipeout.app.zip and Wipeout.app.zip cannot both
       # exist as distinct assets (0.4.16's dual upload failed and broke
-      # checksums). Publish only the legacy-compatible pair. GitHub serves
-      # those same bytes under the lowercase names, so 0.4.16+ updaters
-      # (lowercase URL, accept either bundle name, [Ww]ipeout sidecar) and
-      # older updaters (Wipeout.app.zip, top-level Wipeout.app, sidecar
+      # checksums). Publish Wipeout.app.zip with top-level Wipeout.app.
+      # GitHub serves those same bytes under the lowercase names, so 0.4.16+
+      # updaters (lowercase URL, accept either bundle name, [Ww]ipeout sidecar)
+      # and older updaters (Wipeout.app.zip, top-level Wipeout.app, sidecar
       # naming Wipeout.app.zip) both keep working.
       - name: Stage the published zip pair
         run: |
           set -euo pipefail
-          mv legacy-Wipeout.app.zip Wipeout.app.zip
-          mv legacy-Wipeout.app.zip.sha256 Wipeout.app.zip.sha256
           python3 - <<'PY'
           import hashlib, plistlib, zipfile
           from pathlib import Path
@@ -146,6 +132,7 @@ jobs:
           assert "Wipeout.app/Contents/MacOS/wipeout" in zf.namelist()
           plist = plistlib.loads(zf.read("Wipeout.app/Contents/Info.plist"))
           assert plist.get("CFBundleExecutable") == "wipeout"
+          assert plist.get("CFBundleIdentifier") == "co.dataspike.wipeout"
           assert plist.get("CFBundleShortVersionString") == Path("version.txt").read_text()
           actual = hashlib.sha256(zpath.read_bytes()).hexdigest()
           parts = sidecar.read_text().strip().split()
@@ -153,8 +140,6 @@ jobs:
           assert parts[-1] == "Wipeout.app.zip", parts
           print(f"ok publish pair: top=Wipeout.app size={zpath.stat().st_size} sha256={actual}")
           PY
-          # Keep the current-named zip out of the upload set.
-          rm -f current-wipeout.app.zip current-wipeout.app.zip.sha256
           ls -l Wipeout.app.zip Wipeout.app.zip.sha256 version.txt
 
       - name: Remove colliding latest assets
@@ -194,7 +179,7 @@ jobs:
         with:
           tag_name: latest
           name: Latest
-          body: Apple Silicon build of wipeout. This file is replaced on every push to main. The published archive is Wipeout.app.zip (top-level Wipeout.app) so 0.4.15 and older in-app updaters keep working. GitHub serves the same file at wipeout.app.zip, which 0.4.16 and later updaters request.
+          body: Apple Silicon build of Wipeout. This file is replaced on every push to main. Unzip to get Wipeout.app. The published archive is Wipeout.app.zip (top-level Wipeout.app) so 0.4.15 and older in-app updaters keep working. GitHub serves the same file at wipeout.app.zip, which 0.4.16 and later updaters request.
           files: |
             Wipeout.app.zip
             Wipeout.app.zip.sha256

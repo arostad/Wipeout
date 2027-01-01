@@ -1,6 +1,6 @@
-# wipeout
+# Wipeout
 
-<img src="icon/app.png" width="180" align="left" alt="wipeout">
+<img src="icon/app.png" width="180" align="left" alt="Wipeout">
 
 If a drive shows up smaller than it should after erasing it in the macOS Disk Utility, it's usually because of a partition Disk Utility can't see. This tool wipes a USB stick, SD card, or any non-system drive back to one full-size partition with the file system of your choosing without having to dive into terminal commands. I built this tool for my own workflow, but if it's useful to anyone else, all the better.
 
@@ -22,13 +22,13 @@ App created by [Andy Rostad](https://github.com/arostad).  Released under the [M
 
 ## Download
 
-[**Download wipeout.zip**](https://github.com/arostad/Wipeout/releases/download/latest/wipeout.app.zip)
+[**Download Wipeout.zip**](https://github.com/arostad/Wipeout/releases/download/latest/wipeout.app.zip)
 
-Apple Silicon only. GitHub Actions rebuilds this download on every push to `main`. Unzip to get `wipeout.app`.
+Apple Silicon only. GitHub Actions rebuilds this download on every push to `main`. Unzip to get `Wipeout.app`.
 
-wipeout is not signed or notarized by Apple. To open it the first time, Control-click `wipeout.app`, choose Open, then Open again. You can also open System Settings > Privacy & Security and click Open Anyway.
+Wipeout is not signed or notarized by Apple. To open it the first time, Control-click `Wipeout.app`, choose Open, then Open again. You can also open System Settings > Privacy & Security and click Open Anyway.
 
-> wipeout destroys the selected disk. The Mac's boot disk is blocked.
+> Wipeout destroys the selected disk. The Mac's boot disk is blocked.
 
 ## Privacy
 

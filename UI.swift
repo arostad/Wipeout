@@ -7,11 +7,15 @@ struct WipeoutApp: App {
     @StateObject private var updateInstall = UpdateInstallController()
 
     init() {
+        AppBundleRename.renameLowercaseBundleIfNeeded(at: AppBundleRename.resolvedRunningBundleURL()) { message in
+            NSLog("%@", message)
+            FileHandle.standardError.write(Data((message + "\n").utf8))
+        }
         Wordmark.registerBundledFont()
     }
 
     var body: some Scene {
-        WindowGroup("wipeout Drive Formatter") {
+        WindowGroup("Wipeout Drive Formatter") {
             ContentView()
                 .environmentObject(updateInstall)
                 .frame(minWidth: MainWindowMetrics.minWidth, minHeight: MainWindowMetrics.minHeight)
@@ -21,7 +25,7 @@ struct WipeoutApp: App {
         .windowToolbarStyle(.unifiedCompact)
         .commands { AboutCommands() }
 
-        Window("About wipeout", id: "about") {
+        Window("About Wipeout", id: "about") {
             AboutView()
                 .environmentObject(updateInstall)
         }
@@ -35,7 +39,7 @@ private struct AboutCommands: Commands {
 
     var body: some Commands {
         CommandGroup(replacing: .appInfo) {
-            Button("About wipeout") {
+            Button("About Wipeout") {
                 openWindow(id: "about")
                 NSApplication.shared.activate(ignoringOtherApps: true)
             }
@@ -269,11 +273,9 @@ private enum Wordmark {
     static let tracking: CGFloat = -0.36
 
     static func registerBundledFont() {
-        guard let url = Bundle.main.url(
-            forResource: "PlusJakartaSans-SemiBold",
-            withExtension: "ttf",
-            subdirectory: "Fonts"
-        ) else { return }
+        let url = AppBundleRename.resolvedRunningBundleURL()
+            .appendingPathComponent("Contents/Resources/Fonts/PlusJakartaSans-SemiBold.ttf")
+        guard FileManager.default.fileExists(atPath: url.path) else { return }
         CTFontManagerRegisterFontsForURL(url as CFURL, .process, nil)
     }
 
@@ -307,7 +309,7 @@ private struct AboutView: View {
                         .accessibilityHidden(true)
 
                     VStack(alignment: .leading, spacing: 3) {
-                        Text("wipeout")
+                        Text("Wipeout")
                             .font(Wordmark.font)
                             .tracking(Wordmark.tracking)
                         Text("Version \(BuildInfo.version)")
@@ -334,7 +336,7 @@ private struct AboutView: View {
 
                 OrangeCheckbox(title: "Check for updates at launch (recommended)", isOn: $checkAtLaunch)
 
-                Text("Each update check sends one anonymous request to the Wipeout update server. It counts only the country and region the request came from, for a rough guesstimate of the app’s popularity (or lack thereof) for my own curiosity. Your IP address is never stored; to avoid counting repeat checks, the server keeps a one-way scrambled code for up to one day, then deletes it. No identifiers, cookies, or telemetry are used.")
+                Text("Each update check sends one anonymous request to the Wipeout update server. The server counts only the country and region the request came from, which gives me a rough idea of the app’s popularity (or lack thereof). Your IP address is never stored. To avoid counting repeat checks, the server keeps a one-way scrambled code for up to one day, then deletes it. No cookies, telemetry, or lasting identifiers are used.")
                     .font(.caption)
                     .foregroundColor(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -832,7 +834,7 @@ struct ContentView: View {
             }
         }
         .labelStyle(.titleAndIcon)
-        .help("About wipeout")
+        .help("About Wipeout")
         // Trailing inset from the title-bar edge; About is always rightmost.
         .padding(.trailing, 10)
     }
