@@ -33,6 +33,23 @@ struct WipeoutApp: App {
         }
         .windowResizability(.contentSize)
         .defaultPosition(.center)
+
+        Settings {
+            SettingsView()
+        }
+        .windowResizability(.contentSize)
+    }
+}
+
+/// Opens the SwiftUI Settings scene so the toolbar button and Wipeout >
+/// Settings… share one window. macOS 13 uses `showSettingsWindow:`.
+enum SettingsWindow {
+    static func open() {
+        NSApplication.shared.activate(ignoringOtherApps: true)
+        if NSApp.sendAction(Selector(("showSettingsWindow:")), to: nil, from: nil) {
+            return
+        }
+        NSApp.sendAction(Selector(("showPreferencesWindow:")), to: nil, from: nil)
     }
 }
 
@@ -74,6 +91,7 @@ private enum MainWindowMetrics {
         for window in NSApp.windows {
             guard window.isVisible, !window.isSheet, window.canBecomeMain else { continue }
             if window.title.hasPrefix("About") { continue }
+            if window.title.localizedCaseInsensitiveContains("Settings") { continue }
             let isFormatter = window.title.contains("Drive Formatter")
                 || (window.title.isEmpty && window.styleMask.contains(.resizable))
             guard isFormatter else { continue }
@@ -296,7 +314,6 @@ private struct AboutView: View {
     @State private var checking = false
     @State private var updateAvailable = false
     @AppStorage(checkUpdatesAtLaunchKey) private var checkAtLaunch = true
-    @AppStorage(AppIconPreference.key) private var appIconChoice = AppIconChoice.automatic.rawValue
 
     private let sourceURL = URL(string: "https://github.com/arostad/Wipeout")!
     private let licenseURL = URL(string: "https://github.com/arostad/Wipeout/blob/main/LICENSE")!
@@ -339,19 +356,6 @@ private struct AboutView: View {
 
                 OrangeCheckbox(title: "Check for updates at launch (recommended)", isOn: $checkAtLaunch)
 
-                LabeledRow("App icon") {
-                    Picker("", selection: $appIconChoice) {
-                        ForEach(AppIconChoice.allCases) { choice in
-                            Text(choice.title).tag(choice.rawValue)
-                        }
-                    }
-                    .labelsHidden()
-                    .fixedSize()
-                    .onChange(of: appIconChoice) { _ in
-                        AppIconController.shared.applyCurrentChoice()
-                    }
-                }
-
                 Text("Each update check sends one anonymous request to the Wipeout update server. The server counts only the country and region the request came from, which gives me a rough idea of the app’s popularity (or lack thereof). Your IP address is never stored. To avoid counting repeat checks, the server keeps a one-way scrambled code for up to one day, then deletes it. No cookies, telemetry, or lasting identifiers are used.")
                     .font(.caption)
                     .foregroundColor(.secondary)
@@ -367,9 +371,6 @@ private struct AboutView: View {
                 }
             }
             .padding(20)
-            .onAppear {
-                AppIconController.shared.start()
-            }
 
             Divider()
 
@@ -422,6 +423,33 @@ private struct AboutView: View {
                 status = error.localizedDescription
                 checking = false
             }
+        }
+    }
+}
+
+/// App preferences. The App icon choice lives here; About no longer hosts it.
+private struct SettingsView: View {
+    @AppStorage(AppIconPreference.key) private var appIconChoice = AppIconChoice.automatic.rawValue
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            LabeledRow("App icon") {
+                Picker("", selection: $appIconChoice) {
+                    ForEach(AppIconChoice.allCases) { choice in
+                        Text(choice.title).tag(choice.rawValue)
+                    }
+                }
+                .labelsHidden()
+                .fixedSize()
+                .onChange(of: appIconChoice) { _ in
+                    AppIconController.shared.applyCurrentChoice()
+                }
+            }
+        }
+        .padding(20)
+        .frame(minWidth: 320)
+        .onAppear {
+            AppIconController.shared.start()
         }
     }
 }
@@ -741,9 +769,9 @@ struct ContentView: View {
         .padding(16)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .toolbar {
-            // About is always in the trailing-most slot so the compact
-            // title-bar height and the 760×684 window stay put. When an
-            // update exists, Update Available sits just to its left.
+            // Settings is always in the trailing-most slot so the compact
+            // title-bar height and the window stay put. About sits just to
+            // its left. When an update exists, Update Available sits left of About.
             // No empty placeholder (that drew a glass capsule on macOS 26).
             if #available(macOS 26.0, *) {
                 ToolbarItemGroup(placement: .primaryAction) {
@@ -822,6 +850,7 @@ struct ContentView: View {
             updateToolbarButton(update)
         }
         aboutToolbarButton
+        settingsToolbarButton
     }
 
     @ViewBuilder
@@ -849,15 +878,20 @@ struct ContentView: View {
             openWindow(id: "about")
             NSApplication.shared.activate(ignoringOtherApps: true)
         } label: {
-            Label {
-                Text("About")
-            } icon: {
-                Image(systemName: "info.circle")
-            }
+            ToolbarIconLabel(title: "About", systemImage: "info.circle")
         }
-        .labelStyle(.titleAndIcon)
         .help("About Wipeout")
-        // Trailing inset from the title-bar edge; About is always rightmost.
+    }
+
+    @ViewBuilder
+    private var settingsToolbarButton: some View {
+        Button {
+            SettingsWindow.open()
+        } label: {
+            ToolbarIconLabel(title: "Settings", systemImage: "gearshape")
+        }
+        .help("Settings")
+        // Trailing inset from the title-bar edge; Settings is always rightmost.
         .padding(.trailing, 10)
     }
 
@@ -1135,6 +1169,24 @@ private struct OutcomeBanner: View {
     }
 }
 
+/// Shared About / Settings toolbar label. The icon-to-text gap is slightly
+/// tighter than the default Label spacing, and both buttons use the same value.
+private enum ToolbarLabelMetrics {
+    static let iconTextSpacing: CGFloat = 3
+}
+
+private struct ToolbarIconLabel: View {
+    let title: String
+    let systemImage: String
+
+    var body: some View {
+        HStack(alignment: .center, spacing: ToolbarLabelMetrics.iconTextSpacing) {
+            Image(systemName: systemImage)
+            Text(title)
+        }
+    }
+}
+
 /// Bundled icon images. About always uses the orange (light) squircle.
 enum AppIconImages {
     static var inApp: NSImage {
@@ -1164,7 +1216,7 @@ private final class WorkspaceFinderIconWriter: FinderIconWriting {
     }
 }
 
-/// Applies the About "App icon" choice to the Dock and, when forced, Finder.
+/// Applies the Settings "App icon" choice to the Dock and, when forced, Finder.
 final class AppIconController {
     static let shared = AppIconController()
 

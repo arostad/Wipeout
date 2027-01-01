@@ -104,7 +104,7 @@ final class AppIconPreferenceTests: XCTestCase {
         )
     }
 
-    func testChoiceTitlesMatchTheAboutPicker() {
+    func testChoiceTitlesMatchTheSettingsPicker() {
         XCTAssertEqual(AppIconChoice.automatic.title, "Automatic")
         XCTAssertEqual(AppIconChoice.orange.title, "Orange")
         XCTAssertEqual(AppIconChoice.black.title, "Black")

@@ -1,0 +1,67 @@
+import XCTest
+
+final class SettingsWindowTests: XCTestCase {
+    private func uiSource() throws -> String {
+        try String(
+            contentsOf: URL(fileURLWithPath: #filePath)
+                .deletingLastPathComponent()
+                .deletingLastPathComponent()
+                .appendingPathComponent("UI.swift"),
+            encoding: .utf8
+        )
+    }
+
+    func testSettingsSceneHostsTheAppIconChoice() throws {
+        let ui = try uiSource()
+        XCTAssertTrue(ui.contains("Settings {\n            SettingsView()"), "Wipeout must use the SwiftUI Settings scene")
+        XCTAssertTrue(ui.contains("private struct SettingsView: View"), "Settings window view is missing")
+        XCTAssertTrue(ui.contains("LabeledRow(\"App icon\")"), "Settings must keep the App icon choice")
+        XCTAssertTrue(ui.contains("AppIconChoice.allCases"), "Settings must offer Automatic, Orange, and Black")
+        XCTAssertTrue(
+            ui.contains("@AppStorage(AppIconPreference.key)"),
+            "App icon choice must keep the saved appIconChoice value"
+        )
+    }
+
+    func testAboutNoLongerHostsTheAppIconChoice() throws {
+        let ui = try uiSource()
+        guard let aboutStart = ui.range(of: "private struct AboutView: View"),
+              let settingsStart = ui.range(of: "private struct SettingsView: View") else {
+            return XCTFail("AboutView and SettingsView must both exist")
+        }
+        XCTAssertLessThan(aboutStart.lowerBound, settingsStart.lowerBound)
+        let about = String(ui[aboutStart.lowerBound..<settingsStart.lowerBound])
+        XCTAssertFalse(about.contains("App icon"), "About must not keep the App icon picker")
+        XCTAssertFalse(about.contains("appIconChoice"), "About must not bind the App icon choice")
+        XCTAssertTrue(
+            about.contains("Check for updates at launch (recommended)"),
+            "About must keep the launch-update checkbox"
+        )
+        XCTAssertTrue(
+            about.contains("Each update check sends one anonymous request to the Wipeout update server."),
+            "About must keep the privacy disclaimer"
+        )
+        XCTAssertTrue(about.contains("App created by "), "About must keep the credit line")
+    }
+
+    func testToolbarPlacesSettingsWhereAboutWasAndTightensTheSharedGap() throws {
+        let ui = try uiSource()
+        XCTAssertTrue(ui.contains("ToolbarIconLabel(title: \"About\", systemImage: \"info.circle\")"))
+        XCTAssertTrue(ui.contains("ToolbarIconLabel(title: \"Settings\", systemImage: \"gearshape\")"))
+        XCTAssertTrue(ui.contains("static let iconTextSpacing: CGFloat = 3"))
+        XCTAssertTrue(ui.contains("aboutToolbarButton\n        settingsToolbarButton"))
+        XCTAssertTrue(ui.contains("SettingsWindow.open()"))
+        XCTAssertTrue(ui.contains("showSettingsWindow:"))
+    }
+
+    func testBuildVersionIs0425() throws {
+        let build = try String(
+            contentsOf: URL(fileURLWithPath: #filePath)
+                .deletingLastPathComponent()
+                .deletingLastPathComponent()
+                .appendingPathComponent("build.sh"),
+            encoding: .utf8
+        )
+        XCTAssertTrue(build.contains("VERSION=\"0.4.25\""), "This change ships as 0.4.25")
+    }
+}
