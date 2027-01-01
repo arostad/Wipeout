@@ -7,7 +7,7 @@ set -euo pipefail
 cd "$(dirname "$0")"
 
 # ==============================================================
-VERSION="0.4.22"     # <-- BUMP THIS each change
+VERSION="0.4.23"     # <-- BUMP THIS each change
 #   patch +1  small change or fix
 #   minor +1  new feature, reset patch to 10
 # ==============================================================
@@ -36,7 +36,7 @@ enum BuildInfo {
 }
 VERSRC
 
-SOURCES=(Sources/WipeoutCore/Disk.swift Sources/WipeoutCore/FormatRunner.swift Sources/WipeoutCore/UpdatePing.swift Sources/WipeoutCore/AppBundleRename.swift UpdateChecker.swift UI.swift Version.swift)
+SOURCES=(Sources/WipeoutCore/Disk.swift Sources/WipeoutCore/FormatRunner.swift Sources/WipeoutCore/ZeroPassProgress.swift Sources/WipeoutCore/DeepWipeEstimate.swift Sources/WipeoutCore/JobSupport.swift Sources/WipeoutCore/UpdatePing.swift Sources/WipeoutCore/AppBundleRename.swift UpdateChecker.swift UI.swift Version.swift)
 for f in "${SOURCES[@]}"; do
   [ -f "$f" ] || { echo "missing source: $f"; exit 1; }
 done
@@ -51,6 +51,7 @@ compile() {
     -target "${arch}-apple-macos${MIN_MACOS}" \
     -framework DiskArbitration \
     -framework IOKit \
+    -framework UserNotifications \
     -o "$out" "${SOURCES[@]}"
 }
 

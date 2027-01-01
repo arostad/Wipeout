@@ -163,6 +163,39 @@ struct Disk: Identifiable, Hashable {
         busProtocol.lowercased().contains("secure digital") || isRemovable || isEjectable
     }
 
+    /// Built-in reader or Secure Digital protocol, including cards whose media
+    /// name is reported as an SD card.
+    var isSDCard: Bool {
+        category == .sdCard
+            || busProtocol.lowercased().contains("secure digital")
+            || mediaName.lowercased().contains("sd card")
+    }
+
+    /// Apple's built-in SD reader reports the card as internal Secure Digital
+    /// media named "Built In SDXC Reader".
+    var isBuiltInSDReader: Bool {
+        guard isSDCard else { return false }
+        let media = mediaName.lowercased()
+        if media.contains("built in sdxc reader") || media.contains("built-in sd") {
+            return true
+        }
+        return isInternal && busProtocol.lowercased().contains("secure digital")
+    }
+
+    /// Default volume label for this device. UEFI shell keeps its own label.
+    var defaultVolumeLabel: String { isSDCard ? "SD" : "USB" }
+
+    /// Yellow note for internal removable media. Built-in SD readers get the
+    /// extra sentence; other internal removable media keep the plain note.
+    var internalRemovableNote: String? {
+        guard isInternal && isRemovable else { return nil }
+        let note = "Internal removable media selected. Verify the identifier before continuing."
+        if isBuiltInSDReader {
+            return note + " (Apple's built-in SD card reader reports cards as internal, even though the card is removable)"
+        }
+        return note
+    }
+
     /// Shown with "Show internal disks" off. External disks stay listed.
     /// Internal SD, removable, and ejectable media are listed too.
     var isVisibleByDefault: Bool { !isInternal || isDefaultEligibleMedia }
@@ -381,7 +414,7 @@ enum DiskScanner {
 
     /// Keep the current pick only when the same identity is still present.
     /// A swapped disk under the same BSD name clears the selection and does not
-    /// auto-pick a replacement. An empty previous selection may still auto-pick.
+    /// auto-pick a replacement. An empty previous selection stays empty.
     static func selectionAfterManualRescan(
         previousID: String,
         previousIdentity: String,
@@ -390,9 +423,7 @@ enum DiskScanner {
     ) -> RescanSelection {
         let visible = disks.filter { showInternal || $0.isVisibleByDefault }
         if previousID.isEmpty {
-            let pick = firstWipeableID(in: visible)
-            let identity = visible.first(where: { $0.id == pick })?.identityKey ?? ""
-            return RescanSelection(selectedID: pick, selectedIdentity: identity, clearedBecauseChanged: false)
+            return RescanSelection(selectedID: "", selectedIdentity: "", clearedBecauseChanged: false)
         }
         if let current = visible.first(where: { $0.id == previousID }),
            !previousIdentity.isEmpty,
@@ -402,8 +433,8 @@ enum DiskScanner {
         return RescanSelection(selectedID: "", selectedIdentity: "", clearedBecauseChanged: true)
     }
 
-    /// After Show internal disks changes: keep a still-visible pick, otherwise
-    /// select a wipeable disk. Never auto-select a disk that cannot be wiped.
+    /// After Show internal disks changes: keep a still-visible pick.
+    /// Never auto-select a drive the user has not picked.
     static func selectionAfterVisibilityChange(
         previousID: String,
         previousIdentity: String,
@@ -418,9 +449,7 @@ enum DiskScanner {
                 clearedBecauseChanged: false
             )
         }
-        let pick = firstWipeableID(in: visible)
-        let identity = visible.first(where: { $0.id == pick })?.identityKey ?? ""
-        return RescanSelection(selectedID: pick, selectedIdentity: identity, clearedBecauseChanged: false)
+        return RescanSelection(selectedID: "", selectedIdentity: "", clearedBecauseChanged: false)
     }
 
     /// First disk that can actually be wiped. Empty when every visible disk is blocked.

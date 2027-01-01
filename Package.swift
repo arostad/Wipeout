@@ -11,6 +11,7 @@ let package = Package(
             linkerSettings: [
                 .linkedFramework("DiskArbitration"),
                 .linkedFramework("IOKit"),
+                .linkedFramework("UserNotifications"),
             ]
         ),
         .testTarget(
