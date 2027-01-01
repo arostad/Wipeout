@@ -1,0 +1,89 @@
+Wipeout PR #26 Dock icon verification
+=====================================
+
+HEAD SHA: 1ecfc5ca64eb745503274b6846131b6602f75cd6
+Verified branch: cursor/settings-0.4.25-5b1b
+HEAD subject: Rename the App icon choices to Auto, Light, and Dark
+macOS: ProductName macOS, ProductVersion 26.6.2, BuildVersion 25G83 (arm64)
+Xcode: 27.2 (27B52)
+
+swift test
+----------
+Executed 112 tests, with 0 failures (0 unexpected).
+Named tests:
+- FinderIconCleanupBehaviorTests.testAppIconSettingNeverWritesAFinderIcon: passed
+- FinderIconCleanupBehaviorTests.testLeftoverCustomIconIsClearedOnceWhenPresentAndLeftAloneWhenAbsent: passed
+- AppIconPreferenceTests.testLegacySavedValuesMigrateToAutoLightAndDark: passed
+
+Compile
+-------
+./build.sh succeeded.
+built: build/Wipeout.app  (v0.4.25)
+layered AppIcon.icon compiled with actool
+
+Launch
+------
+defaults delete co.dataspike.wipeout failed because the domain was missing; that is expected.
+Launched: WIPEOUT_SKIP_UPDATE_PING=1 ./build/Wipeout.app/Contents/MacOS/wipeout
+Process stayed up for the whole UI pass (pid 6038, still running after several minutes).
+After a fresh defaults reset, Settings opened with Appearance Dark and App icon Auto.
+
+Settings UI
+-----------
+Appearance picker order: Dark, Light, Auto
+App icon picker order: Auto, Light, Dark
+Note present: "Notifications always use your system icon style."
+Settings window stayed compact at 271x161 while changing Appearance and App icon pickers. No size jump.
+
+Finder custom icon checks after Light and after Dark
+---------------------------------------------------
+ls -la build/Wipeout.app | grep Icon
+  found nothing
+xattr -l build/Wipeout.app
+  no attributes listed
+com.apple.FinderInfo
+  not present, so kHasCustomIcon / 0x0400 was not set
+kMDItemFSHasCustomIcon = 0
+Bundle directory contained only Contents. No Icon\r file.
+
+Screenshots
+-----------
+settings-auto-dock.png
+  Full desktop with Wipeout Settings and the Dock. Appearance is Dark. App icon is Auto.
+  The Wipeout Dock tile shows an orange USB icon. On this Light-system macOS 26.6.2 Mac,
+  that matches the system layered icon for Auto.
+
+settings-light-dock.png
+  Full desktop with Wipeout Settings and the Dock. App icon is Light.
+  The Wipeout Dock tile shows the orange Dock icon.
+
+settings-dark-dock.png
+  Full desktop with Wipeout Settings and the Dock. App icon is Dark.
+  The Wipeout Dock tile shows the black-and-orange Dock icon.
+
+appearance-menu.png
+  Appearance popup open, listing Dark, Light, Auto in that order.
+
+appicon-menu.png
+  App icon popup open, listing Auto, Light, Dark in that order.
+
+dock-strip-auto.png / wipeout-dock-tile-auto.png
+  Close crop of the Dock with App icon Auto. Wipeout tile is orange.
+
+dock-strip-light.png / wipeout-dock-tile-light.png
+  Close crop of the Dock with App icon Light. Wipeout tile is orange.
+
+dock-strip-dark.png / wipeout-dock-tile-dark.png
+  Close crop of the Dock with App icon Dark. Wipeout tile is black with an orange USB glyph.
+
+Dock icon observations
+----------------------
+Auto: orange USB icon on the Light system appearance; consistent with the macOS 26 layered icon.
+Light: orange Dock icon.
+Dark: black-and-orange Dock icon.
+
+UI problems
+-----------
+None found in Settings layout, picker order, the notifications note, or compact size.
+A gray question-mark tile is present in the Dock, but Accessibility identifies it as a missing
+Dock item, not Wipeout. Wipeout's own tile updated with Auto, Light, and Dark.
