@@ -202,7 +202,7 @@ enum AppBundleRename {
     ) -> URL {
         let recorded = bundleURL.standardizedFileURL
         if FileManager.default.fileExists(atPath: recorded.path) {
-            return recorded
+            return onDiskBundleURL(recorded)
         }
         let executable = URL(fileURLWithPath: executablePath).standardizedFileURL
         let walked = executable
@@ -211,12 +211,16 @@ enum AppBundleRename {
             .deletingLastPathComponent()
         if walked.pathExtension.lowercased() == "app",
            FileManager.default.fileExists(atPath: walked.path) {
-            return walked
+            return onDiskBundleURL(walked)
         }
         let parent = recorded.deletingLastPathComponent()
         let canonical = parent.appendingPathComponent(canonicalFolderName, isDirectory: true)
         if FileManager.default.fileExists(atPath: canonical.path) {
-            return canonical
+            return onDiskBundleURL(canonical)
+        }
+        if let names = try? FileManager.default.contentsOfDirectory(atPath: parent.path),
+           let match = names.first(where: { $0.lowercased() == legacyFolderName }) {
+            return parent.appendingPathComponent(match, isDirectory: true)
         }
         return recorded
     }

@@ -186,6 +186,27 @@ final class AppBundleRenameTests: XCTestCase {
         )
     }
 
+    func testResolvedRunningBundleURLReturnsOnDiskName() throws {
+        let apps = tempRoot.appendingPathComponent("Resolve", isDirectory: true)
+        try FileManager.default.createDirectory(at: apps, withIntermediateDirectories: true)
+        let lowercase = try makeBundle(named: "wipeout.app", in: apps)
+        let outcome = AppBundleRename.renameLowercaseBundleIfNeeded(at: lowercase)
+        guard case .renamed = outcome else {
+            return XCTFail("expected rename before resolve, got \(outcome)")
+        }
+        let recorded = apps.appendingPathComponent("wipeout.app", isDirectory: true)
+        let resolved = AppBundleRename.resolvedRunningBundleURL(
+            bundleURL: recorded,
+            executablePath: recorded.appendingPathComponent("Contents/MacOS/wipeout").path
+        )
+        XCTAssertEqual(resolved.lastPathComponent, "Wipeout.app")
+        XCTAssertEqual(
+            try FileManager.default.contentsOfDirectory(atPath: apps.path)
+                .filter { $0.lowercased() == "wipeout.app" },
+            ["Wipeout.app"]
+        )
+    }
+
     func testInstallDestinationPrefersWipeoutApp() throws {
         let running = tempRoot.appendingPathComponent("wipeout.app", isDirectory: true)
         XCTAssertEqual(
