@@ -171,6 +171,31 @@ struct Disk: Identifiable, Hashable {
             || mediaName.lowercased().contains("sd card")
     }
 
+    /// Apple's built-in SD reader reports the card as internal Secure Digital
+    /// media named "Built In SDXC Reader".
+    var isBuiltInSDReader: Bool {
+        guard isSDCard else { return false }
+        let media = mediaName.lowercased()
+        if media.contains("built in sdxc reader") || media.contains("built-in sd") {
+            return true
+        }
+        return isInternal && busProtocol.lowercased().contains("secure digital")
+    }
+
+    /// Default volume label for this device. UEFI shell keeps its own label.
+    var defaultVolumeLabel: String { isSDCard ? "SD" : "USB" }
+
+    /// Yellow note for internal removable media. Built-in SD readers get the
+    /// extra sentence; other internal removable media keep the plain note.
+    var internalRemovableNote: String? {
+        guard isInternal && isRemovable else { return nil }
+        let note = "Internal removable media selected. Verify the identifier before continuing."
+        if isBuiltInSDReader {
+            return note + " (Apple's built-in SD card reader reports cards as internal, even though the card is removable)"
+        }
+        return note
+    }
+
     /// Shown with "Show internal disks" off. External disks stay listed.
     /// Internal SD, removable, and ejectable media are listed too.
     var isVisibleByDefault: Bool { !isInternal || isDefaultEligibleMedia }

@@ -521,10 +521,11 @@ struct ContentView: View {
                         Text("Internal fixed disks cannot be formatted.")
                             .font(.caption).bold()
                             .foregroundColor(.wipeoutError)
-                    } else if d.isInternal && d.isRemovable {
-                        Text("Internal removable media selected. Verify the identifier before continuing.")
+                    } else if let note = d.internalRemovableNote {
+                        Text(note)
                             .font(.caption).bold()
                             .foregroundColor(.wipeoutWarning)
+                            .fixedSize(horizontal: false, vertical: true)
                     } else if !d.hasStableIdentity {
                         Text("This disk has no stable identifier (disk UUID, media UUID, or hardware serial). Formatting is blocked.")
                             .font(.caption).bold()
@@ -563,8 +564,8 @@ struct ContentView: View {
                         .fixedSize()
                         .disabled(runner.isRunning)
                         .onChange(of: fs) { newValue in
-                            if volumeName.isEmpty || FSChoice.allCases.contains(where: { $0.defaultLabel == volumeName }) {
-                                volumeName = newValue.defaultLabel
+                            if volumeName.isEmpty || FSChoice.automaticLabels.contains(volumeName) {
+                                volumeName = newValue.defaultLabel(for: selected)
                             }
                         }
                         // Only if NTFS is the current selection without a driver; otherwise
@@ -752,6 +753,7 @@ struct ContentView: View {
             if confirming && EraseConfirmation.shouldDismiss(selectedID: newValue, disks: disks) {
                 confirming = false
             }
+            applyDeviceDefaults(for: newValue)
         }
         .onChange(of: showInternal) { _ in
             reconcileSelection()
@@ -985,6 +987,14 @@ struct ContentView: View {
             confirming = false
         }
         runner.appendLocal("The selected drive changed or was removed. Pick a drive again.")
+    }
+
+    /// Switching devices updates the default label, but never a name the user typed.
+    private func applyDeviceDefaults(for id: String) {
+        let disk = disks.first(where: { $0.id == id })
+        if volumeName.isEmpty || FSChoice.automaticLabels.contains(volumeName) {
+            volumeName = fs.defaultLabel(for: disk)
+        }
     }
 
     private func launch() {

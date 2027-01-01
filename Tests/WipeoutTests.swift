@@ -95,6 +95,9 @@ final class WipeoutTests: XCTestCase {
         ))
         XCTAssertFalse(usb.isInternal)
         XCTAssertTrue(usb.isRemovable)
+        XCTAssertFalse(usb.isSDCard)
+        XCTAssertEqual(usb.defaultVolumeLabel, "USB")
+        XCTAssertNil(usb.internalRemovableNote)
         XCTAssertTrue(usb.canWipe)
         XCTAssertTrue(usb.hasStableIdentity)
         XCTAssertTrue(usb.stableIDLabel.contains(usb.diskUUID))
@@ -110,6 +113,19 @@ final class WipeoutTests: XCTestCase {
         XCTAssertFalse(sd.isInternalFixed)
         XCTAssertTrue(sd.canWipe)
         XCTAssertEqual(sd.category, .sdCard)
+        XCTAssertTrue(sd.isSDCard)
+        XCTAssertEqual(sd.defaultVolumeLabel, "SD")
+        if sd.isBuiltInSDReader {
+            XCTAssertEqual(
+                sd.internalRemovableNote,
+                "Internal removable media selected. Verify the identifier before continuing. (Apple's built-in SD card reader reports cards as internal, even though the card is removable)"
+            )
+        } else {
+            XCTAssertEqual(
+                sd.internalRemovableNote,
+                "Internal removable media selected. Verify the identifier before continuing."
+            )
+        }
 
         let fixed = try XCTUnwrap(DiskScanner.disk(
             from: try fixture("internal-fixed-disk7-info.plist"),
@@ -143,6 +159,13 @@ final class WipeoutTests: XCTestCase {
         XCTAssertEqual(sd.busProtocol, "Secure Digital")
         XCTAssertEqual(sd.mediaName, "Built In SDXC Reader")
         XCTAssertEqual(sd.category, .sdCard)
+        XCTAssertTrue(sd.isSDCard)
+        XCTAssertTrue(sd.isBuiltInSDReader)
+        XCTAssertEqual(sd.defaultVolumeLabel, "SD")
+        XCTAssertEqual(
+            sd.internalRemovableNote,
+            "Internal removable media selected. Verify the identifier before continuing. (Apple's built-in SD card reader reports cards as internal, even though the card is removable)"
+        )
         XCTAssertEqual(sd.volumeNames, ["UNTITLED"])
         XCTAssertTrue(sd.isVisibleByDefault)
         XCTAssertFalse(sd.isInternalFixed)
@@ -1047,6 +1070,51 @@ final class WipeoutTests: XCTestCase {
             vendor: vendor,
             model: model
         )
+    }
+
+    func testSDAndUSBDefaultLabelsAndInternalNotes() throws {
+        let usb = try XCTUnwrap(DiskScanner.disk(
+            from: try fixture("usb-disk4-info.plist"),
+            ident: "disk4",
+            volumes: [],
+            bootWholes: []
+        ))
+        XCTAssertEqual(usb.defaultVolumeLabel, "USB")
+        XCTAssertEqual(FSChoice.exfat.defaultLabel(for: usb), "USB")
+        XCTAssertEqual(FSChoice.uefiShell.defaultLabel(for: usb), "UEFISHELL")
+
+        let builtin = try XCTUnwrap(DiskScanner.disk(
+            from: try fixture("builtin-sd-reader-disk4-info.plist"),
+            ident: "disk4",
+            volumes: [],
+            bootWholes: []
+        ))
+        XCTAssertEqual(builtin.defaultVolumeLabel, "SD")
+        XCTAssertEqual(FSChoice.fat32.defaultLabel(for: builtin), "SD")
+        XCTAssertTrue(builtin.internalRemovableNote?.contains("built-in SD card reader") == true)
+
+        let otherInternal = Disk(
+            id: "disk8",
+            mediaName: "Removable Media",
+            sizeBytes: 8_000_000_000,
+            busProtocol: "PCI-Express",
+            isInternal: true,
+            isRemovable: true,
+            isEjectable: true,
+            isSolidState: true,
+            isBootDisk: false,
+            volumeNames: [],
+            category: .internalDisk,
+            diskUUID: "OTHER-UUID",
+            mediaUUID: "",
+            serial: ""
+        )
+        XCTAssertFalse(otherInternal.isSDCard)
+        XCTAssertEqual(
+            otherInternal.internalRemovableNote,
+            "Internal removable media selected. Verify the identifier before continuing."
+        )
+        XCTAssertFalse(otherInternal.internalRemovableNote?.contains("built-in") == true)
     }
 
     func testZeroPassProgressLineShowsPercentAndElapsedTime() {

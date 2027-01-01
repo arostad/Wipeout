@@ -77,6 +77,14 @@ enum FSChoice: String, CaseIterable, Identifiable {
     var isUefiShell: Bool { self == .uefiShell }
 
     var defaultLabel: String { self == .uefiShell ? "UEFISHELL" : "USB" }
+
+    /// Labels the app fills in. A user-typed label is left alone.
+    static let automaticLabels: Set<String> = ["USB", "SD", "UEFISHELL"]
+
+    func defaultLabel(for disk: Disk?) -> String {
+        if self == .uefiShell { return "UEFISHELL" }
+        return disk?.defaultVolumeLabel ?? "USB"
+    }
 }
 
 // MARK: - Third-party NTFS formatter detection
