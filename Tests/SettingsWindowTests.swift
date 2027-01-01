@@ -83,8 +83,11 @@ final class SettingsWindowTests: XCTestCase {
         XCTAssertTrue(ui.contains("AppIcon-dark-dock"))
         XCTAssertFalse(
             ui.contains("AppIconImages.squircle(for: variant)"),
-            "Dock and Finder overrides must use the Apple-grid plate, not the full-bleed squircle"
+            "Dock overrides must use the Apple-grid plate, not the full-bleed squircle"
         )
+        XCTAssertFalse(ui.contains("setIcon"), "The App icon setting must never write a Finder custom icon")
+        XCTAssertFalse(ui.contains("FinderIconApplier"), "The App icon setting must not apply a Finder override")
+        XCTAssertTrue(ui.contains("leftoverCleanup.runOnce"), "Launch must run the one-time leftover Finder icon cleanup")
         let build = try String(
             contentsOf: URL(fileURLWithPath: #filePath)
                 .deletingLastPathComponent()

@@ -119,7 +119,7 @@ else
   echo "warning: no icon found - bundle will use the generic app icon"
 fi
 
-# Runtime images for the in-app orange icon and the Orange / Black override.
+# Runtime images for the in-app orange icon and the Light / Dark Dock plates.
 for name in AppIcon-light AppIcon-dark AppIcon-light-squircle AppIcon-dark-squircle AppIcon-light-dock AppIcon-dark-dock; do
   src="icon/runtime/${name}.png"
   if [ ! -f "$src" ]; then

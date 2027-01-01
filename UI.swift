@@ -1325,14 +1325,11 @@ enum AppIconImages {
     }
 }
 
-/// Applies the Settings "App icon" choice to the Dock and, when forced, Finder.
+/// Applies the Settings "App icon" choice to the running Dock icon only.
 final class AppIconController {
     static let shared = AppIconController()
 
-    private let finderWriter = WorkspaceFinderIconWriter { variant in
-        AppIconImages.dock(for: variant)
-    }
-    private lazy var finderApplier = FinderIconApplier(writer: finderWriter) { message in
+    private lazy var leftoverCleanup = LegacyFinderIconCleanup { message in
         NSLog("%@", message)
         FileHandle.standardError.write(Data((message + "\n").utf8))
     }
@@ -1347,6 +1344,7 @@ final class AppIconController {
             return
         }
         started = true
+        leftoverCleanup.runOnce(bundlePath: AppBundleRename.resolvedRunningBundleURL().path)
         applyCurrentChoice()
         appearanceObserver = NSApp.observe(\.effectiveAppearance, options: [.new]) { [weak self] _, _ in
             DispatchQueue.main.async {
@@ -1374,12 +1372,6 @@ final class AppIconController {
         } else if let image = AppIconImages.dock(for: variant) {
             NSApp.applicationIconImage = image
         }
-
-        // Dock first, so a Finder write that cannot happen still leaves the
-        // running app on the chosen icon.
-        let bundle = AppBundleRename.resolvedRunningBundleURL()
-        finderApplier.apply(choice: choice, variant: variant, bundlePath: bundle.path)
-        NSWorkspace.shared.noteFileSystemChanged(bundle.path)
     }
 }
 

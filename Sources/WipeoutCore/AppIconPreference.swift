@@ -1,6 +1,6 @@
 import Foundation
 
-/// User choice for the Dock / Finder app icon. In-app artwork always stays orange.
+/// User choice for the running Dock icon. In-app artwork always stays orange.
 enum AppIconChoice: String, CaseIterable, Identifiable {
     case automatic
     case orange
@@ -37,7 +37,7 @@ enum AppIconPreference {
         defaults.set(choice.rawValue, forKey: key)
     }
 
-    /// Dock / Finder variant for a stored choice. Automatic follows the system appearance.
+    /// Dock variant for a stored choice. Automatic follows the system appearance.
     static func resolvedVariant(choice: AppIconChoice, systemIsDark: Bool) -> AppIconVariant {
         switch choice {
         case .automatic:
@@ -51,11 +51,6 @@ enum AppIconPreference {
 
     /// About and every other in-app image always use the orange (light) icon.
     static var inAppVariant: AppIconVariant { .light }
-
-    /// Forced Orange / Black write a Finder custom icon. Automatic clears it.
-    static func appliesFinderOverride(_ choice: AppIconChoice) -> Bool {
-        choice != .automatic
-    }
 
     /// On macOS 26+, Automatic leaves the Dock on the layered bundle icon.
     /// Older macOS has no layered icon, so Automatic swaps the Dock tile itself.

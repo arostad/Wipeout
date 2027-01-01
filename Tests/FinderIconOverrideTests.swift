@@ -1,103 +1,8 @@
 import XCTest
 @testable import WipeoutCore
 
-private final class FakeFinderWriter: FinderIconWriting {
-    var succeed = true
-    private(set) var calls: [(AppIconVariant?, String)] = []
-
-    func setCustomIcon(_ variant: AppIconVariant?, bundlePath: String) -> Bool {
-        calls.append((variant, bundlePath))
-        return succeed
-    }
-}
-
 final class FinderIconOverrideTests: XCTestCase {
-    func testFailedFinderWriteStillAppliesDockAndLogsOnce() {
-        let writer = FakeFinderWriter()
-        writer.succeed = false
-        var logs: [String] = []
-        let applier = FinderIconApplier(
-            writer: writer,
-            inspect: { path in
-                FinderBundleState(
-                    path: path,
-                    isAppBundle: true,
-                    isTranslocated: false,
-                    volumeIsReadOnly: false,
-                    isWritable: true,
-                    hasCustomIcon: false
-                )
-            },
-            log: { logs.append($0) }
-        )
-
-        // Dock application is independent of the Finder write. The controller
-        // sets the Dock image before asking Finder to change.
-        let dockVariant = AppIconPreference.resolvedVariant(choice: .orange, systemIsDark: true)
-        XCTAssertEqual(dockVariant, .light)
-
-        let first = applier.apply(choice: .orange, variant: dockVariant, bundlePath: "/Apps/Wipeout.app")
-        XCTAssertEqual(writer.calls.count, 1)
-
-        // A later appearance change may try again, but one apply never loops.
-        let second = applier.apply(choice: .orange, variant: dockVariant, bundlePath: "/Apps/Wipeout.app")
-
-        XCTAssertEqual(first, .apply(.light))
-        XCTAssertEqual(second, .apply(.light))
-        XCTAssertEqual(writer.calls.count, 2)
-        XCTAssertEqual(writer.calls.map(\.0), [.light, .light])
-        XCTAssertEqual(logs.count, 1)
-        XCTAssertTrue(logs[0].contains("could not set the Finder icon"))
-        XCTAssertTrue(logs[0].contains("Dock icon still follows"))
-    }
-
-    func testReadOnlyBundleSkipsFinderWriteWithoutRetryLoop() {
-        let writer = FakeFinderWriter()
-        var logs: [String] = []
-        let applier = FinderIconApplier(
-            writer: writer,
-            inspect: { path in
-                FinderBundleState(
-                    path: path,
-                    isAppBundle: true,
-                    isTranslocated: false,
-                    volumeIsReadOnly: true,
-                    isWritable: false,
-                    hasCustomIcon: false
-                )
-            },
-            log: { logs.append($0) }
-        )
-
-        let dockVariant = AppIconPreference.resolvedVariant(choice: .black, systemIsDark: false)
-        XCTAssertEqual(dockVariant, .dark)
-
-        let first = applier.apply(choice: .black, variant: .dark, bundlePath: "/Volumes/Wipeout/Wipeout.app")
-        let second = applier.apply(choice: .black, variant: .dark, bundlePath: "/Volumes/Wipeout/Wipeout.app")
-
-        XCTAssertEqual(first, .skip(.readOnlyVolume))
-        XCTAssertEqual(second, .skip(.readOnlyVolume))
-        XCTAssertTrue(writer.calls.isEmpty)
-        XCTAssertEqual(logs.count, 1)
-        XCTAssertTrue(logs[0].contains("readOnlyVolume"))
-    }
-
-    func testTranslocatedBundleSkipsFinderWrite() {
-        let state = FinderBundleState(
-            path: "/private/var/folders/xx/AppTranslocation/ABC/d/Wipeout.app",
-            isAppBundle: true,
-            isTranslocated: true,
-            volumeIsReadOnly: false,
-            isWritable: true,
-            hasCustomIcon: false
-        )
-        XCTAssertEqual(
-            FinderIconPolicy.action(choice: .orange, variant: .light, state: state),
-            .skip(.translocated)
-        )
-    }
-
-    func testAutomaticClearsTheFinderCustomIconOnlyWhenOneExists() {
+    func testCleanupClearsOnlyWhenACustomIconExists() {
         var custom = FinderBundleState(
             path: "/Apps/Wipeout.app",
             isAppBundle: true,
@@ -106,23 +11,47 @@ final class FinderIconOverrideTests: XCTestCase {
             isWritable: true,
             hasCustomIcon: true
         )
-        XCTAssertEqual(
-            FinderIconPolicy.action(choice: .automatic, variant: .light, state: custom),
-            .clear
-        )
+        XCTAssertEqual(FinderIconCleanupPolicy.action(state: custom), .clear)
         custom.hasCustomIcon = false
-        XCTAssertEqual(
-            FinderIconPolicy.action(choice: .automatic, variant: .dark, state: custom),
-            .none
-        )
+        XCTAssertEqual(FinderIconCleanupPolicy.action(state: custom), .none)
     }
 
-    func testUpdateReplaceReappliesForcedChoiceAndAutomaticWritesNothing() {
-        let writer = FakeFinderWriter()
-        var hasCustomIcon = true
-        let bundle = "/Apps/Wipeout.app"
-        let applier = FinderIconApplier(
-            writer: writer,
+    func testReadOnlyBundleSkipsCleanupWithoutRetryLoop() {
+        var logs: [String] = []
+        var removeCalls = 0
+        let cleanup = LegacyFinderIconCleanup(
+            inspect: { path in
+                FinderBundleState(
+                    path: path,
+                    isAppBundle: true,
+                    isTranslocated: false,
+                    volumeIsReadOnly: true,
+                    isWritable: false,
+                    hasCustomIcon: true
+                )
+            },
+            remove: { _ in
+                removeCalls += 1
+                return false
+            },
+            log: { logs.append($0) }
+        )
+        let defaults = UserDefaults(suiteName: "wipeout.cleanup-readonly.\(UUID().uuidString)")!
+
+        let first = cleanup.runOnce(bundlePath: "/Volumes/Wipeout/Wipeout.app", defaults: defaults)
+        let second = cleanup.runOnce(bundlePath: "/Volumes/Wipeout/Wipeout.app", defaults: defaults)
+
+        XCTAssertEqual(first, .skip(.readOnlyVolume))
+        XCTAssertEqual(second, .none)
+        XCTAssertEqual(removeCalls, 0)
+        XCTAssertEqual(logs.count, 1)
+        XCTAssertTrue(logs[0].contains("readOnlyVolume"))
+        XCTAssertFalse(defaults.bool(forKey: LegacyFinderIconCleanup.doneKey))
+    }
+
+    func testFailedCleanupFailsQuietlyAndDoesNotMarkDone() {
+        var logs: [String] = []
+        let cleanup = LegacyFinderIconCleanup(
             inspect: { path in
                 FinderBundleState(
                     path: path,
@@ -130,29 +59,63 @@ final class FinderIconOverrideTests: XCTestCase {
                     isTranslocated: false,
                     volumeIsReadOnly: false,
                     isWritable: true,
-                    hasCustomIcon: hasCustomIcon
+                    hasCustomIcon: true
                 )
+            },
+            remove: { _ in false },
+            log: { logs.append($0) }
+        )
+        let suite = "wipeout.cleanup-fail.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        XCTAssertEqual(cleanup.runOnce(bundlePath: "/Apps/Wipeout.app", defaults: defaults), .clear)
+        XCTAssertEqual(cleanup.runOnce(bundlePath: "/Apps/Wipeout.app", defaults: defaults), .none)
+        XCTAssertEqual(logs.count, 1)
+        XCTAssertTrue(logs[0].contains("could not clear the leftover Finder icon"))
+        XCTAssertFalse(defaults.bool(forKey: LegacyFinderIconCleanup.doneKey))
+    }
+
+    func testAbsentLeftoverIsLeftAloneAndMarkedDone() {
+        var removeCalls = 0
+        let cleanup = LegacyFinderIconCleanup(
+            inspect: { path in
+                FinderBundleState(
+                    path: path,
+                    isAppBundle: true,
+                    isTranslocated: false,
+                    volumeIsReadOnly: false,
+                    isWritable: true,
+                    hasCustomIcon: false
+                )
+            },
+            remove: { _ in
+                removeCalls += 1
+                return true
             },
             log: { _ in }
         )
+        let suite = "wipeout.cleanup-absent.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
 
-        // An update replaces the bundle, which drops the Finder custom icon.
-        hasCustomIcon = false
-        let relaunchOrange = applier.apply(choice: .orange, variant: .light, bundlePath: bundle)
-        XCTAssertEqual(relaunchOrange, .apply(.light))
-        XCTAssertEqual(writer.calls.count, 1)
-        XCTAssertEqual(writer.calls[0].0, .light)
+        XCTAssertEqual(cleanup.runOnce(bundlePath: "/Apps/Wipeout.app", defaults: defaults), .none)
+        XCTAssertEqual(removeCalls, 0)
+        XCTAssertTrue(defaults.bool(forKey: LegacyFinderIconCleanup.doneKey))
+        XCTAssertEqual(cleanup.runOnce(bundlePath: "/Apps/Wipeout.app", defaults: defaults), .none)
+        XCTAssertEqual(removeCalls, 0)
+    }
 
-        hasCustomIcon = false
-        let relaunchBlack = applier.apply(choice: .black, variant: .dark, bundlePath: bundle)
-        XCTAssertEqual(relaunchBlack, .apply(.dark))
-        XCTAssertEqual(writer.calls.count, 2)
-        XCTAssertEqual(writer.calls[1].0, .dark)
-
-        hasCustomIcon = false
-        let relaunchAutomatic = applier.apply(choice: .automatic, variant: .light, bundlePath: bundle)
-        XCTAssertEqual(relaunchAutomatic, .none)
-        XCTAssertEqual(writer.calls.count, 2)
+    func testTranslocatedBundleSkipsCleanup() {
+        let state = FinderBundleState(
+            path: "/private/var/folders/xx/AppTranslocation/ABC/d/Wipeout.app",
+            isAppBundle: true,
+            isTranslocated: true,
+            volumeIsReadOnly: false,
+            isWritable: true,
+            hasCustomIcon: true
+        )
+        XCTAssertEqual(FinderIconCleanupPolicy.action(state: state), .skip(.translocated))
     }
 
     func testInspectorSeesCustomIconFileAndWritableBundle() throws {

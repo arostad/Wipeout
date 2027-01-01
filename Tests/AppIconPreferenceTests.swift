@@ -71,12 +71,6 @@ final class AppIconPreferenceTests: XCTestCase {
         XCTAssertEqual(AppIconPreference.inAppVariant, .light)
     }
 
-    func testFinderOverrideOnlyForForcedChoices() {
-        XCTAssertFalse(AppIconPreference.appliesFinderOverride(.automatic))
-        XCTAssertTrue(AppIconPreference.appliesFinderOverride(.orange))
-        XCTAssertTrue(AppIconPreference.appliesFinderOverride(.black))
-    }
-
     func testAutomaticUsesTheSystemDockIconOnlyWhenLayeredIconsExist() {
         XCTAssertTrue(
             AppIconPreference.usesSystemDockIcon(
