@@ -186,6 +186,57 @@ final class AppBundleRenameTests: XCTestCase {
         )
     }
 
+    func testBundleRelativeLookupsSurviveCaseSensitiveLaunchRename() throws {
+        guard let volume = attachCaseSensitiveVolume() else {
+            throw XCTSkip("Could not attach a case-sensitive APFS volume for this test.")
+        }
+        defer { detachVolume(volume) }
+
+        let apps = volume.appendingPathComponent("Applications", isDirectory: true)
+        try FileManager.default.createDirectory(at: apps, withIntermediateDirectories: true)
+        let lowercase = try makeBundle(named: "wipeout.app", in: apps)
+        let resources = lowercase.appendingPathComponent("Contents/Resources", isDirectory: true)
+        try FileManager.default.createDirectory(at: resources, withIntermediateDirectories: true)
+        try Data("efi".utf8).write(to: resources.appendingPathComponent("Shell.efi"))
+        let helper = lowercase.appendingPathComponent("Contents/MacOS/wipeout-id")
+        try "wipeout-id".write(to: helper, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: helper.path)
+
+        let outcome = AppBundleRename.renameLowercaseBundleIfNeeded(at: lowercase)
+        guard case .renamed = outcome else {
+            return XCTFail("expected case-sensitive rename, got \(outcome)")
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: lowercase.path))
+
+        let resolved = AppBundleRename.resolvedRunningBundleURL(
+            bundleURL: lowercase,
+            executablePath: lowercase.appendingPathComponent("Contents/MacOS/wipeout").path
+        )
+        XCTAssertEqual(resolved.lastPathComponent, "Wipeout.app")
+        XCTAssertEqual(
+            FormatRunner.shellBinaryURL(bundleURL: resolved)?.lastPathComponent,
+            "Shell.efi"
+        )
+        XCTAssertTrue(
+            FileManager.default.fileExists(
+                atPath: resolved.appendingPathComponent("Contents/Resources/Shell.efi").path
+            )
+        )
+
+        let scriptDir = tempRoot.appendingPathComponent("stage", isDirectory: true)
+        try FileManager.default.createDirectory(at: scriptDir, withIntermediateDirectories: true)
+        let staged = FormatRunner.stageSerialHelper(
+            beside: scriptDir.appendingPathComponent("wipeout-job.sh"),
+            bundleURL: resolved
+        )
+        XCTAssertNotNil(staged)
+        XCTAssertEqual(try String(contentsOf: staged!, encoding: .utf8), "wipeout-id")
+        XCTAssertEqual(
+            AppBundleRename.installDestination(forRunningBundle: resolved).lastPathComponent,
+            "Wipeout.app"
+        )
+    }
+
     func testResolvedRunningBundleURLReturnsOnDiskName() throws {
         let apps = tempRoot.appendingPathComponent("Resolve", isDirectory: true)
         try FileManager.default.createDirectory(at: apps, withIntermediateDirectories: true)

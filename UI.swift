@@ -7,11 +7,11 @@ struct WipeoutApp: App {
     @StateObject private var updateInstall = UpdateInstallController()
 
     init() {
-        Wordmark.registerBundledFont()
         AppBundleRename.renameLowercaseBundleIfNeeded(at: AppBundleRename.resolvedRunningBundleURL()) { message in
             NSLog("%@", message)
             FileHandle.standardError.write(Data((message + "\n").utf8))
         }
+        Wordmark.registerBundledFont()
     }
 
     var body: some Scene {
@@ -273,11 +273,9 @@ private enum Wordmark {
     static let tracking: CGFloat = -0.36
 
     static func registerBundledFont() {
-        guard let url = Bundle.main.url(
-            forResource: "PlusJakartaSans-SemiBold",
-            withExtension: "ttf",
-            subdirectory: "Fonts"
-        ) else { return }
+        let url = AppBundleRename.resolvedRunningBundleURL()
+            .appendingPathComponent("Contents/Resources/Fonts/PlusJakartaSans-SemiBold.ttf")
+        guard FileManager.default.fileExists(atPath: url.path) else { return }
         CTFontManagerRegisterFontsForURL(url as CFURL, .process, nil)
     }
 

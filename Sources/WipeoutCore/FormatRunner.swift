@@ -315,9 +315,12 @@ final class FormatRunner: ObservableObject {
     }
 
     /// Where the UEFI shell payload lives: bundle Resources first, then Application Support.
-    static func shellBinaryURL() -> URL? {
-        if let r = Bundle.main.resourceURL?.appendingPathComponent("Shell.efi"),
-           FileManager.default.fileExists(atPath: r.path) { return r }
+    static func shellBinaryURL(
+        bundleURL: URL = AppBundleRename.resolvedRunningBundleURL()
+    ) -> URL? {
+        let bundled = bundleURL
+            .appendingPathComponent("Contents/Resources/Shell.efi")
+        if FileManager.default.fileExists(atPath: bundled.path) { return bundled }
         let support = FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent("Library/Application Support/Wipeout/Shell.efi")
         if FileManager.default.fileExists(atPath: support.path) { return support }
@@ -330,10 +333,12 @@ final class FormatRunner: ObservableObject {
 
     /// Copy the identity helper next to the staged script so the elevated re-check
     /// can read the same IORegistry serial and vendor as the app.
-    static func stageSerialHelper(beside scriptURL: URL) -> URL? {
+    static func stageSerialHelper(
+        beside scriptURL: URL,
+        bundleURL: URL = AppBundleRename.resolvedRunningBundleURL()
+    ) -> URL? {
         let candidates = [
-            Bundle.main.bundleURL.appendingPathComponent("Contents/MacOS/wipeout-id"),
-            URL(fileURLWithPath: CommandLine.arguments[0]).deletingLastPathComponent().appendingPathComponent("wipeout-id"),
+            bundleURL.appendingPathComponent("Contents/MacOS/wipeout-id"),
         ]
         guard let source = candidates.first(where: { FileManager.default.isExecutableFile(atPath: $0.path) }) else {
             return nil
