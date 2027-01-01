@@ -14,11 +14,26 @@ concurrency:
 
 jobs:
   build:
-    runs-on: macos-latest
+    # macos-26 ships Xcode 26, whose actool compiles the layered AppIcon.icon.
+    runs-on: macos-26
     env:
       WIPEOUT_SKIP_UPDATE_PING: "1"
+      REQUIRE_LAYERED_ICON: "1"
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Select Xcode 26.6
+        run: |
+          set -euo pipefail
+          sudo xcode-select -s /Applications/Xcode_26.6.app
+          sudo xcodebuild -runFirstLaunch
+          echo "xcode-select: $(xcode-select -p)"
+          xcodebuild -version
+          swift --version
+          version=$(xcodebuild -version | awk '/^Xcode / { print $2; exit }')
+          test "$version" = "26.6"
+          xcrun --find actool
+          sw_vers
 
       - name: Check About privacy disclaimer
         run: |
@@ -38,6 +53,199 @@ jobs:
 
       - name: Build Apple Silicon app
         run: ./build.sh
+
+      - name: Verify compiled icon assets
+        run: |
+          set -euo pipefail
+          APP=build/Wipeout.app
+          RES="$APP/Contents/Resources"
+          test -f "$RES/AppIcon.icns"
+          test -f "$RES/Assets.car"
+          test -f "$RES/AppIcon-light-squircle.png"
+          test -f "$RES/AppIcon-dark-squircle.png"
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleIconFile' "$APP/Contents/Info.plist" | grep -qx AppIcon
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleIconName' "$APP/Contents/Info.plist" | grep -qx AppIcon
+          mkdir -p /tmp/wipeout-icon-extract
+          iconutil -c iconset "$RES/AppIcon.icns" -o /tmp/wipeout-icon-extract/AppIcon.iconset
+          python3 - <<'PY'
+          import json, subprocess
+          from pathlib import Path
+
+          def pixels(path):
+              # sips writes a raw PNG; sample with Python after converting via sips to bmp-like png
+              return path
+
+          iconset = Path("/tmp/wipeout-icon-extract/AppIcon.iconset")
+          master = iconset / "icon_512x512@2x.png"
+          assert master.is_file(), master
+          # Use sips to get pixel data through a temporary TIFF is unnecessary; read PNG IHDR via sips.
+          out = subprocess.check_output(["sips", "-g", "pixelWidth", "-g", "pixelHeight", str(master)], text=True)
+          assert "pixelWidth: 1024" in out and "pixelHeight: 1024" in out, out
+
+          car = Path("build/Wipeout.app/Contents/Resources/Assets.car")
+          info = subprocess.check_output(["xcrun", "--sdk", "macosx", "assetutil", "--info", str(car)], text=True)
+          Path("/tmp/wipeout-icon-extract/Assets.car.json").write_text(info)
+          lowered = info.lower()
+          assert "appicon" in lowered, info[:2000]
+          print("ok Assets.car mentions AppIcon")
+          print(info[:1500])
+          PY
+          # Sample the extracted 1024 px fallback: the approved light icon is orange, not the generic gray tile.
+          python3 - <<'PY'
+          import struct, zlib
+          from pathlib import Path
+
+          def read_png(path):
+              data = Path(path).read_bytes()
+              assert data[:8] == b"\x89PNG\r\n\x1a\n"
+              pos = 8
+              width = height = None
+              raw = b""
+              while pos < len(data):
+                  length = struct.unpack(">I", data[pos:pos+4])[0]
+                  ctype = data[pos+4:pos+8]
+                  chunk = data[pos+8:pos+8+length]
+                  pos += 12 + length
+                  if ctype == b"IHDR":
+                      width, height, bit, color, *_ = struct.unpack(">IIBBBBB", chunk)
+                  elif ctype == b"IDAT":
+                      raw += chunk
+                  elif ctype == b"IEND":
+                      break
+              rows = zlib.decompress(raw)
+              bpp = 4 if color == 6 else 3
+              stride = width * bpp
+              pixels = []
+              i = 0
+              prev = bytearray(stride)
+              for _ in range(height):
+                  filt = rows[i]
+                  i += 1
+                  row = bytearray(rows[i:i+stride])
+                  i += stride
+                  if filt == 1:
+                      for x in range(stride):
+                          left = row[x-bpp] if x >= bpp else 0
+                          row[x] = (row[x] + left) & 255
+                  elif filt == 2:
+                      for x in range(stride):
+                          row[x] = (row[x] + prev[x]) & 255
+                  elif filt == 3:
+                      for x in range(stride):
+                          left = row[x-bpp] if x >= bpp else 0
+                          row[x] = (row[x] + ((left + prev[x]) // 2)) & 255
+                  elif filt == 4:
+                      def paeth(a,b,c):
+                          p = a + b - c
+                          pa, pb, pc = abs(p-a), abs(p-b), abs(p-c)
+                          if pa <= pb and pa <= pc: return a
+                          if pb <= pc: return b
+                          return c
+                      for x in range(stride):
+                          a = row[x-bpp] if x >= bpp else 0
+                          b = prev[x]
+                          c = prev[x-bpp] if x >= bpp else 0
+                          row[x] = (row[x] + paeth(a,b,c)) & 255
+                  elif filt != 0:
+                      raise SystemExit(f"unsupported PNG filter {filt}")
+                  pixels.append(row)
+                  prev = row
+              return width, height, bpp, pixels
+
+          w, h, bpp, rows = read_png("/tmp/wipeout-icon-extract/AppIcon.iconset/icon_512x512@2x.png")
+          # Center of the light icon is orange, not generic gray.
+          row = rows[h//2]
+          x = (w//2) * bpp
+          r, g, b = row[x], row[x+1], row[x+2]
+          print(f"center pixel rgb=({r},{g},{b})")
+          assert r > 180 and g < 120 and b < 80, (r, g, b)
+          print("ok extracted fallback icon is the orange Wipeout artwork")
+          PY
+
+      - name: Investigate Finder custom icon vs signature and updater
+        run: |
+          set -euo pipefail
+          APP="$PWD/build/Wipeout.app"
+          WORK=$(mktemp -d)
+          cp -R "$APP" "$WORK/Wipeout.app"
+          echo "== codesign before setIcon =="
+          codesign --verify --verbose=2 "$WORK/Wipeout.app" && echo "verify_before=pass" || echo "verify_before=fail"
+          codesign --verify --deep --strict --verbose=2 "$WORK/Wipeout.app" && echo "strict_before=pass" || echo "strict_before=fail"
+
+          cat > "$WORK/seticon.swift" <<'SWIFT'
+          import AppKit
+          let args = CommandLine.arguments
+          let app = args[1]
+          let png = args[2]
+          guard let image = NSImage(contentsOfFile: png) else {
+              fputs("could not load \(png)\n", stderr)
+              exit(2)
+          }
+          let ok = NSWorkspace.shared.setIcon(image, forFile: app, options: [])
+          print("setIcon=\(ok)")
+          exit(ok ? 0 : 1)
+          SWIFT
+          swiftc -O -framework AppKit -o "$WORK/seticon" "$WORK/seticon.swift"
+          "$WORK/seticon" "$WORK/Wipeout.app" "$PWD/icon/runtime/AppIcon-dark-squircle.png"
+
+          echo "== bundle root after setIcon =="
+          ls -la "$WORK/Wipeout.app" | sed -n '1,20p'
+          python3 - <<PY
+          from pathlib import Path
+          root = Path("$WORK/Wipeout.app")
+          names = [p.name for p in root.iterdir()]
+          print("has_icon_cr", any(n.startswith("Icon") for n in names), names)
+          PY
+          xattr -l "$WORK/Wipeout.app" || true
+
+          echo "== codesign after setIcon =="
+          codesign --verify --verbose=2 "$WORK/Wipeout.app" && echo "verify_after=pass" || echo "verify_after=fail"
+          codesign --verify --deep --strict --verbose=2 "$WORK/Wipeout.app" && echo "strict_after=pass" || echo "strict_after=fail"
+
+          echo "== updater hash is of the zip, not the installed bundle =="
+          ditto -c -k --sequesterRsrc --keepParent "$APP" "$WORK/Wipeout.app.zip"
+          HASH=$(shasum -a 256 "$WORK/Wipeout.app.zip" | awk '{ print tolower($1) }')
+          echo "zip_sha256=$HASH"
+          # Replacing the installed bundle drops any Finder custom icon, matching the in-place updater.
+          rm -rf "$WORK/Wipeout.app"
+          ditto -x -k "$WORK/Wipeout.app.zip" "$WORK"
+          python3 - <<PY
+          from pathlib import Path
+          root = Path("$WORK/Wipeout.app")
+          names = [p.name for p in root.iterdir()]
+          print("after_replace_has_icon_cr", any(n.startswith("Icon") for n in names), names)
+          PY
+          codesign --verify --verbose=2 "$WORK/Wipeout.app" && echo "verify_after_replace=pass" || echo "verify_after_replace=fail"
+
+      - name: Capture Dock and Finder screenshots
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/wipeout-screens
+          APP="$PWD/build/Wipeout.app"
+          # Best-effort GUI capture on the hosted runner. Failures here do not
+          # drop the layered icon; the extract step above is the hard check.
+          osascript -e 'tell application "System Events" to tell appearance preferences to set dark mode to false' || true
+          open "$APP" || true
+          sleep 4
+          screencapture -x /tmp/wipeout-screens/light-desktop.png || true
+          osascript -e 'tell application "Finder" to open POSIX file "'"$PWD"'/build"' || true
+          sleep 2
+          screencapture -x /tmp/wipeout-screens/light-finder.png || true
+          osascript -e 'tell application "System Events" to tell appearance preferences to set dark mode to true' || true
+          sleep 2
+          screencapture -x /tmp/wipeout-screens/dark-desktop.png || true
+          osascript -e 'tell application "Wipeout" to quit' || true
+          ls -la /tmp/wipeout-screens || true
+
+      - name: Upload screenshots
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: wipeout-icon-screenshots
+          path: /tmp/wipeout-screens
+          if-no-files-found: ignore
+          retention-days: 1
 
       - name: Zip app bundle
         run: |
@@ -78,6 +286,9 @@ jobs:
           assert plist.get("CFBundleExecutable") == executable, plist.get("CFBundleExecutable")
           assert plist.get("CFBundleIdentifier") == "co.dataspike.wipeout"
           assert plist.get("CFBundleShortVersionString") == Path("version.txt").read_text()
+          assert plist.get("CFBundleIconName") == "AppIcon"
+          assert f"{top}/Contents/Resources/AppIcon.icns" in names
+          assert f"{top}/Contents/Resources/Assets.car" in names
           print(f"ok {zip_path}: top={top} exe={executable} entries={len(names)}")
 
           actual = hashlib.sha256(Path(zip_path).read_bytes()).hexdigest()

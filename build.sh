@@ -7,7 +7,7 @@ set -euo pipefail
 cd "$(dirname "$0")"
 
 # ==============================================================
-VERSION="0.4.23"     # <-- BUMP THIS each change
+VERSION="0.4.24"     # <-- BUMP THIS each change
 #   patch +1  small change or fix
 #   minor +1  new feature, reset patch to 10
 # ==============================================================
@@ -36,7 +36,7 @@ enum BuildInfo {
 }
 VERSRC
 
-SOURCES=(Sources/WipeoutCore/Disk.swift Sources/WipeoutCore/FormatRunner.swift Sources/WipeoutCore/ZeroPassProgress.swift Sources/WipeoutCore/DeepWipeEstimate.swift Sources/WipeoutCore/JobSupport.swift Sources/WipeoutCore/UpdatePing.swift Sources/WipeoutCore/AppBundleRename.swift UpdateChecker.swift UI.swift Version.swift)
+SOURCES=(Sources/WipeoutCore/Disk.swift Sources/WipeoutCore/FormatRunner.swift Sources/WipeoutCore/ZeroPassProgress.swift Sources/WipeoutCore/DeepWipeEstimate.swift Sources/WipeoutCore/JobSupport.swift Sources/WipeoutCore/UpdatePing.swift Sources/WipeoutCore/AppBundleRename.swift Sources/WipeoutCore/AppIconPreference.swift UpdateChecker.swift UI.swift Version.swift)
 for f in "${SOURCES[@]}"; do
   [ -f "$f" ] || { echo "missing source: $f"; exit 1; }
 done
@@ -78,6 +78,7 @@ cat > "${APP_DIR}/Contents/Info.plist" <<PLIST
     <key>LSMinimumSystemVersion</key><string>${MIN_MACOS}</string>
     <key>NSHumanReadableCopyright</key><string>${COPYRIGHT}</string>
     <key>CFBundleIconFile</key><string>AppIcon</string>
+    <key>CFBundleIconName</key><string>AppIcon</string>
     <key>ATSApplicationFontsPath</key><string>Fonts</string>
     <key>NSHighResolutionCapable</key><true/>
     <key>NSPrincipalClass</key><string>NSApplication</string>
@@ -115,6 +116,62 @@ elif [ -f icon/AppIcon.icns ]; then
   echo "icon copied from prebuilt icns"
 else
   echo "warning: no icon found - bundle will use the generic app icon"
+fi
+
+# Runtime images for the in-app orange icon and the Orange / Black override.
+for name in AppIcon-light AppIcon-dark AppIcon-light-squircle AppIcon-dark-squircle; do
+  src="icon/runtime/${name}.png"
+  if [ ! -f "$src" ]; then
+    echo "error: missing $src" >&2
+    exit 1
+  fi
+  cp "$src" "${APP_DIR}/Contents/Resources/${name}.png"
+done
+echo "bundled light and dark runtime icon images"
+
+# Layered Icon Composer icon. Local builds without Xcode 26 keep the classic
+# .icns fallback. CI sets REQUIRE_LAYERED_ICON=1 and fails if actool cannot
+# compile AppIcon.icon.
+compile_layered_icon() {
+  local icon_src="icons/AppIcon.icon"
+  local resources="${APP_DIR}/Contents/Resources"
+  local partial
+  partial="$(mktemp)"
+  if [ ! -d "$icon_src" ]; then
+    echo "error: missing $icon_src" >&2
+    rm -f "$partial"
+    return 1
+  fi
+  if ! xcrun actool "$icon_src" \
+      --compile "$resources" \
+      --platform macosx \
+      --minimum-deployment-target "${MIN_MACOS}" \
+      --app-icon AppIcon \
+      --include-all-app-icons \
+      --output-partial-info-plist "$partial" \
+      --output-format human-readable-text; then
+    echo "error: actool failed to compile $icon_src" >&2
+    rm -f "$partial"
+    return 1
+  fi
+  rm -f "$partial"
+  if [ ! -f "${resources}/Assets.car" ]; then
+    echo "error: actool did not produce Assets.car" >&2
+    return 1
+  fi
+  # Keep the classic light-variant .icns as the older-macOS fallback even if
+  # actool also emitted an AppIcon.icns from the layered source.
+  if [ -d icon/AppIcon.iconset ] && command -v iconutil >/dev/null; then
+    iconutil -c icns icon/AppIcon.iconset -o "${resources}/AppIcon.icns"
+  fi
+  echo "layered AppIcon.icon compiled with actool"
+}
+
+if [ "${REQUIRE_LAYERED_ICON:-0}" = "1" ]; then
+  command -v xcrun >/dev/null || { echo "error: xcrun not found; Xcode 26 is required to compile AppIcon.icon" >&2; exit 1; }
+  compile_layered_icon
+elif command -v xcrun >/dev/null && xcrun --find actool >/dev/null 2>&1; then
+  compile_layered_icon || echo "note: layered icon compile skipped; classic .icns fallback remains"
 fi
 
 if [ -n "${SIGN_ID:-}" ]; then

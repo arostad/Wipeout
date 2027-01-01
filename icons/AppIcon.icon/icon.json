@@ -1,0 +1,69 @@
+{
+  "fill-specializations" : [
+    {
+      "value" : {
+        "linear-gradient" : [
+          "srgb:0.99608,0.31373,0.00000,1.00000",
+          "srgb:0.82353,0.24314,0.00000,1.00000"
+        ]
+      }
+    },
+    {
+      "appearance" : "dark",
+      "value" : {
+        "linear-gradient" : [
+          "srgb:0.18824,0.18824,0.20000,1.00000",
+          "srgb:0.00000,0.00000,0.00000,1.00000"
+        ]
+      }
+    }
+  ],
+  "groups" : [
+    {
+      "layers" : [
+        {
+          "glass" : false,
+          "hidden" : false,
+          "image-name" : "glyph-light.svg",
+          "image-name-specializations" : [
+            {
+              "value" : "glyph-light.svg"
+            },
+            {
+              "appearance" : "dark",
+              "value" : "glyph-dark.svg"
+            }
+          ],
+          "name" : "glyph"
+        },
+        {
+          "glass" : false,
+          "hidden" : false,
+          "image-name" : "background-light.svg",
+          "image-name-specializations" : [
+            {
+              "value" : "background-light.svg"
+            },
+            {
+              "appearance" : "dark",
+              "value" : "background-dark.svg"
+            }
+          ],
+          "name" : "background"
+        }
+      ],
+      "shadow" : {
+        "kind" : "none",
+        "opacity" : 0
+      },
+      "specular" : false,
+      "translucency" : {
+        "enabled" : false,
+        "value" : 0
+      }
+    }
+  ],
+  "supported-platforms" : {
+    "squares" : "shared"
+  }
+}
