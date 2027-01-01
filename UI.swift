@@ -7,6 +7,11 @@ struct WipeoutApp: App {
     @StateObject private var updateInstall = UpdateInstallController()
 
     init() {
+        let running = AppBundleRename.resolvedRunningBundleURL()
+        AppBundleRename.sweepRenameLeftovers(beside: running) { message in
+            NSLog("%@", message)
+            FileHandle.standardError.write(Data((message + "\n").utf8))
+        }
         AppBundleRename.renameLowercaseBundleIfNeeded(at: AppBundleRename.resolvedRunningBundleURL()) { message in
             NSLog("%@", message)
             FileHandle.standardError.write(Data((message + "\n").utf8))

@@ -71,6 +71,72 @@ final class AppBundleRenameTests: XCTestCase {
         let names = try FileManager.default.contentsOfDirectory(atPath: apps.path)
             .filter { $0.lowercased() == "wipeout.app" }
         XCTAssertEqual(names, ["Wipeout.app"])
+        let leftovers = try FileManager.default.contentsOfDirectory(atPath: apps.path)
+            .filter { $0.hasPrefix(".Wipeout-rename-") }
+        XCTAssertTrue(leftovers.isEmpty)
+    }
+
+    func testAtomicRenameLeavesNoTemporaryBundle() throws {
+        let apps = tempRoot.appendingPathComponent("Atomic", isDirectory: true)
+        try FileManager.default.createDirectory(at: apps, withIntermediateDirectories: true)
+        let lowercase = try makeBundle(named: "wipeout.app", in: apps)
+        let outcome = AppBundleRename.renameLowercaseBundleIfNeeded(at: lowercase)
+        guard case .renamed(let renamed) = outcome else {
+            return XCTFail("expected atomic rename, got \(outcome)")
+        }
+        XCTAssertEqual(renamed.lastPathComponent, "Wipeout.app")
+        let names = try FileManager.default.contentsOfDirectory(atPath: apps.path)
+        XCTAssertEqual(names.filter { $0.lowercased() == "wipeout.app" }, ["Wipeout.app"])
+        XCTAssertTrue(names.filter { $0.hasPrefix(".Wipeout-rename-") }.isEmpty)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: renamed.appendingPathComponent("Contents/MacOS/wipeout").path))
+    }
+
+    func testSweepRestoresLeftoverWhenNoAppExists() throws {
+        let apps = tempRoot.appendingPathComponent("SweepRestore", isDirectory: true)
+        try FileManager.default.createDirectory(at: apps, withIntermediateDirectories: true)
+        let leftover = try makeBundle(named: ".Wipeout-rename-\(UUID().uuidString).app", in: apps)
+        var logs: [String] = []
+        AppBundleRename.sweepRenameLeftovers(beside: leftover) { logs.append($0) }
+        let names = try FileManager.default.contentsOfDirectory(atPath: apps.path)
+        XCTAssertEqual(names.filter { $0.lowercased() == "wipeout.app" }, ["Wipeout.app"])
+        XCTAssertTrue(names.filter { $0.hasPrefix(".Wipeout-rename-") }.isEmpty)
+        XCTAssertTrue(
+            FileManager.default.fileExists(
+                atPath: apps.appendingPathComponent("Wipeout.app/Contents/MacOS/wipeout").path
+            )
+        )
+        XCTAssertFalse(logs.isEmpty)
+    }
+
+    func testSweepRemovesOurLeftoverWhenAppAlreadyExists() throws {
+        let apps = tempRoot.appendingPathComponent("SweepRemove", isDirectory: true)
+        try FileManager.default.createDirectory(at: apps, withIntermediateDirectories: true)
+        let canonical = try makeBundle(named: "Wipeout.app", in: apps)
+        try "keep".write(
+            to: canonical.appendingPathComponent("marker.txt"),
+            atomically: true,
+            encoding: .utf8
+        )
+        let leftover = try makeBundle(named: ".Wipeout-rename-\(UUID().uuidString).app", in: apps)
+        var logs: [String] = []
+        AppBundleRename.sweepRenameLeftovers(beside: canonical) { logs.append($0) }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: leftover.path))
+        XCTAssertEqual(
+            try String(contentsOf: canonical.appendingPathComponent("marker.txt"), encoding: .utf8),
+            "keep"
+        )
+        XCTAssertFalse(logs.isEmpty)
+    }
+
+    func testSweepLeavesUnrelatedLeftoverAlone() throws {
+        let apps = tempRoot.appendingPathComponent("SweepKeep", isDirectory: true)
+        try FileManager.default.createDirectory(at: apps, withIntermediateDirectories: true)
+        let canonical = try makeBundle(named: "Wipeout.app", in: apps)
+        let unrelated = apps.appendingPathComponent(".Wipeout-rename-not-ours.app", isDirectory: true)
+        try FileManager.default.createDirectory(at: unrelated, withIntermediateDirectories: true)
+        AppBundleRename.sweepRenameLeftovers(beside: canonical)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: unrelated.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: canonical.path))
     }
 
     func testAlreadyCanonicalBundleIsLeftAlone() throws {
