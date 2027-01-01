@@ -419,6 +419,7 @@ struct ContentView: View {
     @State private var selectedIdentity: String = ""
     @State private var fs: FSChoice = .exfat
     @State private var volumeName: String = "USB"
+    @State private var userEditedLabel = false
     @State private var fsPickedForIdentity: [String: FSChoice] = [:]
     @State private var applyingDeviceDefaults = false
     @State private var showInternal: Bool = false
@@ -567,8 +568,15 @@ struct ContentView: View {
                             if !applyingDeviceDefaults, let identity = selected?.identityKey, !identity.isEmpty {
                                 fsPickedForIdentity[identity] = newValue
                             }
-                            if volumeName.isEmpty || FSChoice.automaticLabels.contains(volumeName) {
-                                volumeName = newValue.defaultLabel(for: selected)
+                            if !userEditedLabel {
+                                applyingDeviceDefaults = true
+                                volumeName = VolumeLabelEditing.label(
+                                    current: volumeName,
+                                    userEdited: userEditedLabel,
+                                    fs: newValue,
+                                    disk: selected
+                                )
+                                applyingDeviceDefaults = false
                             }
                         }
                         Text(FormatDefaults.filesystemHint)
@@ -593,6 +601,12 @@ struct ContentView: View {
                             .focused($labelFocused)
                             .onSubmit { labelFocused = false }
                             .disabled(runner.isRunning)
+                            .onChange(of: volumeName) { newValue in
+                                userEditedLabel = VolumeLabelEditing.userEdited(
+                                    afterInput: newValue,
+                                    applyingDefault: applyingDeviceDefaults
+                                )
+                            }
                         Text("mounts as \(FormatRunner.sanitize(volumeName, for: fs))")
                             .font(.caption)
                             .foregroundColor(.secondary)
@@ -1009,9 +1023,12 @@ struct ContentView: View {
                 fs = FormatDefaults.filesystem(for: disk)
             }
         }
-        if volumeName.isEmpty || FSChoice.automaticLabels.contains(volumeName) {
-            volumeName = fs.defaultLabel(for: disk)
-        }
+        volumeName = VolumeLabelEditing.label(
+            current: volumeName,
+            userEdited: userEditedLabel,
+            fs: fs,
+            disk: disk
+        )
         applyingDeviceDefaults = false
     }
 
