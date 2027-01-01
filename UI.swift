@@ -12,6 +12,8 @@ struct WipeoutApp: App {
             FileHandle.standardError.write(Data((message + "\n").utf8))
         }
         Wordmark.registerBundledFont()
+        // NSApp is still nil during App.init. The icon controller starts
+        // once the first window appears.
     }
 
     var body: some Scene {
@@ -294,6 +296,7 @@ private struct AboutView: View {
     @State private var checking = false
     @State private var updateAvailable = false
     @AppStorage(checkUpdatesAtLaunchKey) private var checkAtLaunch = true
+    @AppStorage(AppIconPreference.key) private var appIconChoice = AppIconChoice.automatic.rawValue
 
     private let sourceURL = URL(string: "https://github.com/arostad/Wipeout")!
     private let licenseURL = URL(string: "https://github.com/arostad/Wipeout/blob/main/LICENSE")!
@@ -302,7 +305,7 @@ private struct AboutView: View {
         VStack(alignment: .leading, spacing: 0) {
             VStack(alignment: .leading, spacing: 14) {
                 HStack(alignment: .center, spacing: 16) {
-                    Image(nsImage: NSApplication.shared.applicationIconImage)
+                    Image(nsImage: AppIconImages.inApp)
                         .resizable()
                         .aspectRatio(contentMode: .fit)
                         .frame(width: 72, height: 72)
@@ -336,6 +339,19 @@ private struct AboutView: View {
 
                 OrangeCheckbox(title: "Check for updates at launch (recommended)", isOn: $checkAtLaunch)
 
+                LabeledRow("App icon") {
+                    Picker("", selection: $appIconChoice) {
+                        ForEach(AppIconChoice.allCases) { choice in
+                            Text(choice.title).tag(choice.rawValue)
+                        }
+                    }
+                    .labelsHidden()
+                    .fixedSize()
+                    .onChange(of: appIconChoice) { _ in
+                        AppIconController.shared.applyCurrentChoice()
+                    }
+                }
+
                 Text("Each update check sends one anonymous request to the Wipeout update server. The server counts only the country and region the request came from, which gives me a rough idea of the app’s popularity (or lack thereof). Your IP address is never stored. To avoid counting repeat checks, the server keeps a one-way scrambled code for up to one day, then deletes it. No cookies, telemetry, or lasting identifiers are used.")
                     .font(.caption)
                     .foregroundColor(.secondary)
@@ -351,6 +367,9 @@ private struct AboutView: View {
                 }
             }
             .padding(20)
+            .onAppear {
+                AppIconController.shared.start()
+            }
 
             Divider()
 
@@ -771,6 +790,7 @@ struct ContentView: View {
             rescan()
             checkForUpdatesOnce()
             MainWindowMetrics.raiseSavedFrameIfNeeded()
+            AppIconController.shared.start()
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
                 labelFocused = false
                 for w in NSApp.windows where w.isVisible { w.makeFirstResponder(nil) }
@@ -1112,6 +1132,90 @@ private struct OutcomeBanner: View {
         case .preview: return .secondary
         case .failure: return .wipeoutError
         }
+    }
+}
+
+/// Bundled icon images. About always uses the orange (light) squircle.
+enum AppIconImages {
+    static var inApp: NSImage {
+        image(named: "AppIcon-light-squircle") ?? NSApplication.shared.applicationIconImage
+    }
+
+    static func squircle(for variant: AppIconVariant) -> NSImage? {
+        image(named: variant == .dark ? "AppIcon-dark-squircle" : "AppIcon-light-squircle")
+    }
+
+    private static func image(named name: String) -> NSImage? {
+        let url = AppBundleRename.resolvedRunningBundleURL()
+            .appendingPathComponent("Contents/Resources/\(name).png")
+        guard FileManager.default.fileExists(atPath: url.path) else { return nil }
+        return NSImage(contentsOf: url)
+    }
+}
+
+/// Writes the Finder custom icon through NSWorkspace and returns its Bool result.
+private final class WorkspaceFinderIconWriter: FinderIconWriting {
+    func setCustomIcon(_ variant: AppIconVariant?, bundlePath: String) -> Bool {
+        if let variant {
+            guard let image = AppIconImages.squircle(for: variant) else { return false }
+            return NSWorkspace.shared.setIcon(image, forFile: bundlePath, options: [])
+        }
+        return NSWorkspace.shared.setIcon(nil, forFile: bundlePath, options: [])
+    }
+}
+
+/// Applies the About "App icon" choice to the Dock and, when forced, Finder.
+final class AppIconController {
+    static let shared = AppIconController()
+
+    private let finderWriter = WorkspaceFinderIconWriter()
+    private lazy var finderApplier = FinderIconApplier(writer: finderWriter) { message in
+        NSLog("%@", message)
+        FileHandle.standardError.write(Data((message + "\n").utf8))
+    }
+    private var appearanceObserver: NSKeyValueObservation?
+    private var started = false
+
+    func start() {
+        // SwiftUI can construct the App before NSApplication exists.
+        guard NSApp != nil else { return }
+        guard !started else {
+            applyCurrentChoice()
+            return
+        }
+        started = true
+        applyCurrentChoice()
+        appearanceObserver = NSApp.observe(\.effectiveAppearance, options: [.new]) { [weak self] _, _ in
+            DispatchQueue.main.async {
+                self?.applyCurrentChoice()
+            }
+        }
+        DistributedNotificationCenter.default().addObserver(
+            forName: Notification.Name("AppleInterfaceThemeChangedNotification"),
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.applyCurrentChoice()
+        }
+    }
+
+    func applyCurrentChoice() {
+        guard NSApp != nil else { return }
+        let choice = AppIconPreference.choice(from: .standard)
+        let systemIsDark = NSApp.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        let variant = AppIconPreference.resolvedVariant(choice: choice, systemIsDark: systemIsDark)
+        let layered = ProcessInfo.processInfo.operatingSystemVersion.majorVersion >= 26
+
+        if AppIconPreference.usesSystemLayeredDockIcon(choice: choice, supportsLayeredIcon: layered) {
+            NSApp.applicationIconImage = nil
+        } else if let image = AppIconImages.squircle(for: variant) {
+            NSApp.applicationIconImage = image
+        }
+
+        // Dock first, so a Finder write that cannot happen still leaves the
+        // running app on the chosen icon.
+        let bundle = AppBundleRename.resolvedRunningBundleURL()
+        finderApplier.apply(choice: choice, variant: variant, bundlePath: bundle.path)
     }
 }
 
