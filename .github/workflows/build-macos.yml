@@ -54,6 +54,23 @@ jobs:
       - name: Build Apple Silicon app
         run: ./build.sh
 
+      - name: Launch the built app
+        run: |
+          set -euo pipefail
+          # App.init runs before NSApplication exists. A nil NSApp there used to
+          # crash on launch, which the icon extract checks would not catch.
+          WIPEOUT_SKIP_UPDATE_PING=1 ./build/Wipeout.app/Contents/MacOS/wipeout >/tmp/wipeout-launch.log 2>&1 &
+          pid=$!
+          sleep 4
+          if ! kill -0 "$pid" 2>/dev/null; then
+            echo "Wipeout exited during launch"
+            cat /tmp/wipeout-launch.log || true
+            exit 1
+          fi
+          kill "$pid" || true
+          wait "$pid" || true
+          echo "ok Wipeout stayed running after launch"
+
       - name: Verify compiled icon assets
         run: |
           set -euo pipefail

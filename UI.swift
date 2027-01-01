@@ -12,7 +12,8 @@ struct WipeoutApp: App {
             FileHandle.standardError.write(Data((message + "\n").utf8))
         }
         Wordmark.registerBundledFont()
-        AppIconController.shared.start()
+        // NSApp is still nil during App.init. The icon controller starts
+        // once the first window appears.
     }
 
     var body: some Scene {
@@ -366,6 +367,9 @@ private struct AboutView: View {
                 }
             }
             .padding(20)
+            .onAppear {
+                AppIconController.shared.start()
+            }
 
             Divider()
 
@@ -786,7 +790,7 @@ struct ContentView: View {
             rescan()
             checkForUpdatesOnce()
             MainWindowMetrics.raiseSavedFrameIfNeeded()
-            AppIconController.shared.applyCurrentChoice()
+            AppIconController.shared.start()
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
                 labelFocused = false
                 for w in NSApp.windows where w.isVisible { w.makeFirstResponder(nil) }
@@ -1157,7 +1161,12 @@ final class AppIconController {
     private var started = false
 
     func start() {
-        guard !started else { return }
+        // SwiftUI can construct the App before NSApplication exists.
+        guard NSApp != nil else { return }
+        guard !started else {
+            applyCurrentChoice()
+            return
+        }
         started = true
         applyCurrentChoice()
         appearanceObserver = NSApp.observe(\.effectiveAppearance, options: [.new]) { [weak self] _, _ in
@@ -1175,6 +1184,7 @@ final class AppIconController {
     }
 
     func applyCurrentChoice() {
+        guard NSApp != nil else { return }
         let choice = AppIconPreference.choice(from: .standard)
         let systemIsDark = NSApp.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
         let variant = AppIconPreference.resolvedVariant(choice: choice, systemIsDark: systemIsDark)
