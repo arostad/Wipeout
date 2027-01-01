@@ -196,11 +196,8 @@ final class WipeoutTests: XCTestCase {
             disks: disks,
             showInternal: false
         )
-        if sd.canWipe {
-            XCTAssertEqual(hiddenPick.selectedID, "disk4")
-        } else {
-            XCTAssertEqual(hiddenPick.selectedID, "")
-        }
+        XCTAssertEqual(hiddenPick.selectedID, "")
+        XCTAssertEqual(hiddenPick.selectedIdentity, "")
     }
 
     func testInternalSSDStaysHiddenAndBlocked() throws {
@@ -228,11 +225,7 @@ final class WipeoutTests: XCTestCase {
             showInternal: true
         )
         XCTAssertNotEqual(shownPick.selectedID, "disk7")
-        if disks.first(where: { $0.id == "disk4" })?.canWipe == true {
-            XCTAssertEqual(shownPick.selectedID, "disk4")
-        } else {
-            XCTAssertEqual(shownPick.selectedID, "")
-        }
+        XCTAssertEqual(shownPick.selectedID, "")
 
         let blocked = DiskScanner.verifyTarget(
             ssd,
@@ -535,7 +528,7 @@ final class WipeoutTests: XCTestCase {
             disks: [boot, usb],
             showInternal: true
         )
-        XCTAssertEqual(withUSB.selectedID, "disk4")
+        XCTAssertEqual(withUSB.selectedID, "")
     }
 
     func testSerialIsPartOfIdentityAndNoStableIDCannotWipe() throws {
@@ -1162,6 +1155,13 @@ final class WipeoutTests: XCTestCase {
         XCTAssertFalse(FormatRunner.zeroPassSucceeded(exitCode: 0, output: "Started erase on disk12\n", target: "disk12"))
         XCTAssertTrue(FormatRunner.zeroPassSucceeded(exitCode: 0, output: finished, target: "disk12"))
         XCTAssertFalse(FormatRunner.zeroPassSucceeded(exitCode: 0, output: finished, target: "disk4"))
+        XCTAssertFalse(FormatRunner.zeroPassSucceeded(exitCode: 1, output: "Started erase on disk12\ndiskutil: interrupted\n", target: "disk12"))
+        XCTAssertFalse(FormatRunner.zeroPassSucceeded(exitCode: 0, output: "Started erase on disk12\ndiskutil: interrupted\n", target: "disk12"))
+        let secureFinished = """
+        Started erase on disk12
+        Finished erase on disk12
+        """
+        XCTAssertTrue(FormatRunner.zeroPassSucceeded(exitCode: 0, output: secureFinished, target: "disk12"))
         let namedCanceled = """
         Proceed? (y/N) Started erase on disk4 (canceled)
         Finished erase on disk4 (canceled)
@@ -1214,18 +1214,23 @@ final class WipeoutTests: XCTestCase {
         XCTAssertTrue(result.log.contains("not the same device"), result.log)
     }
 
-    func testDeepWipeScriptSendsYesOnlyToZeroDisk() throws {
+    func testDeepWipeScriptDoesNotPipeYesToTheZeroPass() throws {
         let result = try runDeepWipeScript(
-            zeroOutput: "Proceed? (y/N) Started erase on disk4 (UNTITLED)\nFinished erase on disk4 (UNTITLED)\n",
+            zeroOutput: "Started erase on disk4 (UNTITLED)\nFinished erase on disk4 (UNTITLED)\n",
             zeroStatus: 0,
             recordStdin: true
         )
         XCTAssertEqual(result.status, 0, result.log)
         XCTAssertTrue(result.partitioned, result.log)
-        XCTAssertTrue(result.stdinLog.contains("zeroDisk:y"), result.stdinLog)
+        XCTAssertFalse(result.stdinLog.contains("secureErase:y"), result.stdinLog)
+        XCTAssertFalse(result.stdinLog.contains("zeroDisk:y"), result.stdinLog)
         XCTAssertFalse(result.stdinLog.contains("unmountDisk:y"), result.stdinLog)
         XCTAssertFalse(result.stdinLog.contains("eraseDisk:y"), result.stdinLog)
         XCTAssertFalse(result.stdinLog.contains("partitionDisk:y"), result.stdinLog)
+        let script = FormatRunner.scriptBody()
+        XCTAssertTrue(script.contains("secureErase 0"))
+        XCTAssertFalse(script.contains("zeroDisk force"))
+        XCTAssertFalse(script.contains("printf 'y"))
     }
 
     private func runDeepWipeScript(
@@ -1261,7 +1266,7 @@ final class WipeoutTests: XCTestCase {
         record_stdin() {
           if [ "\(recordStdin ? "1" : "0")" = "1" ]; then
             payload=""
-            if [ "$1" = "zeroDisk" ]; then
+            if [ "$1" = "zeroDisk" ] || [ "$1" = "secureErase" ]; then
               payload=$(cat)
             elif IFS= read -r -t 0 extra; then
               payload="$extra"
@@ -1292,7 +1297,7 @@ final class WipeoutTests: XCTestCase {
           record_stdin "$1"
           exit 0
         fi
-        if [ "$1" = "zeroDisk" ]; then
+        if [ "$1" = "zeroDisk" ] || [ "$1" = "secureErase" ]; then
           record_stdin "$1"
           cat \(FormatRunner.shellSingleQuoted(zeroPath.path))
           touch \(FormatRunner.shellSingleQuoted(zeroedFlag.path))
@@ -1988,7 +1993,7 @@ final class WipeoutTests: XCTestCase {
 
         let script = FormatRunner.scriptBody()
         XCTAssertTrue(script.contains("refuse_duplicates"))
-        let zeroRange = try XCTUnwrap(script.range(of: "zeroDisk force"))
+        let zeroRange = try XCTUnwrap(script.range(of: "secureErase 0"))
         let partitionRange = try XCTUnwrap(script.range(of: "partitionDisk"))
         let lastVerifyBeforeZero = script[..<zeroRange.lowerBound].range(of: "verify_target", options: .backwards)
         let lastVerifyBeforePartition = script[..<partitionRange.lowerBound].range(of: "verify_target", options: .backwards)
@@ -2090,7 +2095,7 @@ final class WipeoutTests: XCTestCase {
           touch \(FormatRunner.shellSingleQuoted(erasedFlag.path))
           exit 0
         fi
-        if [ "$1" = "zeroDisk" ]; then
+        if [ "$1" = "zeroDisk" ] || [ "$1" = "secureErase" ]; then
           cat >/dev/null
           echo "Finished erase on disk5"
           touch \(FormatRunner.shellSingleQuoted(zeroedFlag.path))
@@ -2131,5 +2136,169 @@ final class WipeoutTests: XCTestCase {
             dir,
             logURL.path
         )
+    }
+
+    func testSDCardZeroPassEstimateIncludesTheMeasured331Seconds() throws {
+        let sd = try XCTUnwrap(DiskScanner.disk(
+            from: try fixture("builtin-sd-reader-disk4-info.plist"),
+            ident: "disk4",
+            volumes: [],
+            bootWholes: []
+        ))
+        XCTAssertEqual(sd.sizeBytes, 1_990_000_000)
+        XCTAssertTrue(sd.isSDCard)
+        let range = try XCTUnwrap(DeepWipeEstimate.secondsRange(for: sd))
+        XCTAssertLessThanOrEqual(range.min, 331)
+        XCTAssertGreaterThanOrEqual(range.max, 331)
+        XCTAssertTrue(DeepWipeEstimate.contains(331, disk: sd))
+        let text = try XCTUnwrap(DeepWipeEstimate.dialogText(for: sd))
+        XCTAssertTrue(text.contains("estimate"), text)
+        XCTAssertTrue(text.contains("–"), text)
+        XCTAssertFalse(text.contains("USB 3"), text)
+        XCTAssertFalse(text.contains("roughly 1 min"), text)
+    }
+
+    func testUSBEstimateIsARangeAndUnknownMediaOmitsTheEstimate() throws {
+        let usb = try XCTUnwrap(DiskScanner.disk(
+            from: try fixture("usb-disk4-info.plist"),
+            ident: "disk4",
+            volumes: [],
+            bootWholes: []
+        ))
+        let text = try XCTUnwrap(DeepWipeEstimate.dialogText(for: usb))
+        XCTAssertTrue(text.contains("estimate"), text)
+        XCTAssertTrue(text.contains("–"), text)
+
+        let other = Disk(
+            id: "disk9",
+            mediaName: "Thunderbolt Enclosure",
+            sizeBytes: 500_000_000_000,
+            busProtocol: "Thunderbolt",
+            isInternal: false,
+            isRemovable: true,
+            isEjectable: true,
+            isSolidState: true,
+            isBootDisk: false,
+            volumeNames: [],
+            category: .externalOther,
+            diskUUID: "TB-UUID",
+            mediaUUID: "",
+            serial: "TB123"
+        )
+        XCTAssertNil(DeepWipeEstimate.dialogText(for: other))
+        XCTAssertNil(DeepWipeEstimate.secondsRange(for: other))
+    }
+
+    func testZeroPassPromptIsRemovedAndStartedEraseStaysOnItsOwnLine() {
+        XCTAssertEqual(
+            ZeroPassOutput.consoleLines(from: "Proceed? (y/N) Started erase on disk4"),
+            ["Started erase on disk4"]
+        )
+        XCTAssertEqual(
+            ZeroPassOutput.consoleLines(from: "Proceed? (y/N) Started erase on disk4 (UNTITLED)"),
+            ["Started erase on disk4 (UNTITLED)"]
+        )
+        XCTAssertEqual(ZeroPassOutput.consoleLines(from: "Proceed? (y/N) "), [])
+        XCTAssertEqual(
+            ZeroPassOutput.consoleLines(from: "Finished erase on disk4"),
+            ["Finished erase on disk4"]
+        )
+        XCTAssertTrue(FormatRunner.zeroPassSucceeded(
+            exitCode: 0,
+            output: "Proceed? (y/N) Started erase on disk4\nFinished erase on disk4\n",
+            target: "disk4"
+        ))
+    }
+
+    func testSDFilesystemDefaultsAndConfirmationDetails() throws {
+        let small = try XCTUnwrap(DiskScanner.disk(
+            from: try fixture("builtin-sd-reader-disk4-info.plist"),
+            ident: "disk4",
+            volumes: ["UNTITLED"],
+            bootWholes: []
+        ))
+        XCTAssertEqual(FormatDefaults.filesystem(for: small), .fat32)
+
+        let large = Disk(
+            id: "disk4",
+            mediaName: "Built In SDXC Reader",
+            sizeBytes: 64_000_000_000,
+            busProtocol: "Secure Digital",
+            isInternal: true,
+            isRemovable: true,
+            isEjectable: true,
+            isSolidState: false,
+            isBootDisk: false,
+            volumeNames: [],
+            category: .sdCard,
+            diskUUID: "",
+            mediaUUID: "",
+            serial: "SDSERIAL64"
+        )
+        XCTAssertEqual(FormatDefaults.filesystem(for: large), .exfat)
+
+        let usb = try XCTUnwrap(DiskScanner.disk(
+            from: try fixture("usb-disk4-info.plist"),
+            ident: "disk4",
+            volumes: [],
+            bootWholes: []
+        ))
+        XCTAssertEqual(FormatDefaults.filesystem(for: usb), .exfat)
+
+        let message = EraseConfirmation.message(
+            disk: small,
+            fs: .fat32,
+            volumeName: "SD",
+            scheme: "MBR",
+            filesystemType: "MS-DOS FAT32",
+            deepWipe: true
+        )
+        XCTAssertTrue(message.contains("Built In SDXC Reader"), message)
+        XCTAssertTrue(message.contains(small.sizeString), message)
+        XCTAssertTrue(message.contains("Device: disk4"), message)
+        XCTAssertTrue(message.contains("FAT32"), message)
+        XCTAssertTrue(message.contains("SD"), message)
+        XCTAssertTrue(message.contains("estimate"), message)
+    }
+
+    func testFormattedVolumeVerifierReportsMatchAndMismatch() throws {
+        let info = try XCTUnwrap(plist(try fixture("builtin-sd-fat32-disk4s1-info.plist")))
+        let matched = FormattedVolumeVerifier.check(expectedLabel: "UNTITLED", expectedFS: .fat32, info: info)
+        XCTAssertTrue(matched.confirmed, matched.line)
+        XCTAssertEqual(matched.line, "Verified: UNTITLED mounted as /Volumes/UNTITLED (FAT32).")
+
+        let mismatched = FormattedVolumeVerifier.check(expectedLabel: "SD", expectedFS: .exfat, info: info)
+        XCTAssertFalse(mismatched.confirmed)
+        XCTAssertTrue(mismatched.line.contains("label is UNTITLED, expected SD"), mismatched.line)
+        XCTAssertTrue(mismatched.line.contains("expected exFAT"), mismatched.line)
+    }
+
+    func testJobHelpersForSleepNotificationsAndEmptyRescan() throws {
+        XCTAssertTrue(IdleSleepAssertion.shouldHold(dryRun: false))
+        XCTAssertFalse(IdleSleepAssertion.shouldHold(dryRun: true))
+        XCTAssertEqual(JobNotificationText.success(label: "SD"), "Wipeout finished: SD is ready")
+        XCTAssertEqual(JobNotificationText.failure, "Wipeout failed: see the console")
+
+        let usb = try XCTUnwrap(DiskScanner.disk(
+            from: try fixture("usb-disk4-info.plist"),
+            ident: "disk4",
+            volumes: [],
+            bootWholes: []
+        ))
+        let empty = DiskScanner.selectionAfterManualRescan(
+            previousID: "",
+            previousIdentity: "",
+            disks: [usb],
+            showInternal: false
+        )
+        XCTAssertEqual(empty.selectedID, "")
+        let kept = DiskScanner.selectionAfterManualRescan(
+            previousID: usb.id,
+            previousIdentity: usb.identityKey,
+            disks: [usb],
+            showInternal: false
+        )
+        XCTAssertEqual(kept.selectedID, "disk4")
+        XCTAssertEqual(kept.selectedIdentity, usb.identityKey)
     }
 }

@@ -1,4 +1,6 @@
 import Foundation
+import IOKit.pwr_mgt
+import UserNotifications
 
 // MARK: - Filesystem choices
 
@@ -303,6 +305,9 @@ final class FormatRunner: ObservableObject {
     private var readOffset: UInt64 = 0
     private var partial: String = ""
     private var nextLineID = 0
+    private var sleepAssertionID: IOPMAssertionID = 0
+    private var sleepAssertionHeld = false
+    private var askedForNotificationAuthorization = false
 
     // Current job context
     private var job: Job?
@@ -472,6 +477,10 @@ final class FormatRunner: ObservableObject {
         }
 
         isRunning = true
+        if IdleSleepAssertion.shouldHold(dryRun: dryRun) {
+            holdIdleSleepAssertion()
+            requestNotificationAuthorizationIfNeeded()
+        }
         lastExitOK = nil
         outcome = nil
         readyDisk = nil
@@ -773,9 +782,11 @@ final class FormatRunner: ObservableObject {
         } else {
             let what = "\(j.disk.sizeString) \(FormatRunner.friendlyFS(j.fs)) (\(j.scheme))"
             emit(.success, "Done. \(j.label) is ready: \(what).")
+            verifyFormattedVolume(job: j)
             outcome = .success(title: "Drive ready", detail: "\(j.label) on \(j.disk.id) — \(what). Eject it before unplugging.")
             readyDisk = j.disk
             readyKey = j.key
+            postJobNotification(JobNotificationText.success(label: j.label))
         }
         cleanupJob()
     }
@@ -783,10 +794,14 @@ final class FormatRunner: ObservableObject {
     private func fail(title: String, detail: String) {
         lastExitOK = false
         outcome = .failure(title: title, detail: detail)
+        if let j = job, !j.dryRun {
+            postJobNotification(JobNotificationText.failure)
+        }
         cleanupJob()
     }
 
     private func cleanupJob() {
+        releaseIdleSleepAssertion()
         if let j = job {
             FormatRunner.removeStagedJobFiles(scriptURL: j.scriptURL, envURL: j.envURL, helperURL: j.helperURL)
             if let logPath = j.environment["WIPEOUT_LOG"] {
@@ -828,6 +843,9 @@ final class FormatRunner: ObservableObject {
         if exitCode != 0 { return false }
         let lower = output.lowercased()
         if lower.contains("forced zerodisk canceled") || lower.contains("forced zerodisk cancelled") {
+            return false
+        }
+        if lower.contains("diskutil: interrupted") {
             return false
         }
         let name = target.hasPrefix("/dev/") ? String(target.dropFirst(5)) : target
@@ -913,7 +931,9 @@ final class FormatRunner: ObservableObject {
             emit(level, level == .detail ? "$ " + text : text)
             return
         }
-        emit(.detail, line)
+        for cleaned in ZeroPassOutput.consoleLines(from: line) {
+            emit(.detail, cleaned)
+        }
     }
 
     /// Replace the last zero-pass status line instead of appending a new one.
@@ -1005,11 +1025,84 @@ final class FormatRunner: ObservableObject {
         }
     }
 
+    /// Identifier of the formatted data partition. GPT puts the data volume on s2.
+    static func formattedPartitionID(diskID: String, scheme: String) -> [String] {
+        scheme == "GPT" ? ["\(diskID)s2", "\(diskID)s1"] : ["\(diskID)s1", "\(diskID)s2"]
+    }
+
+    private func verifyFormattedVolume(job: Job) {
+        var info: [String: Any]?
+        var waited = 0.0
+        while waited <= 2.0 {
+            for ident in FormatRunner.formattedPartitionID(diskID: job.disk.id, scheme: job.scheme) {
+                let r = shell("/usr/sbin/diskutil", ["info", "-plist", ident])
+                guard r.status == 0, let d = plist(r.out) else { continue }
+                let content = ((d["Content"] as? String) ?? "").uppercased()
+                if content == "EFI" || content.contains("EFI") { continue }
+                info = d
+                if let mount = d["MountPoint"] as? String, !mount.isEmpty { break }
+            }
+            if let mount = info?["MountPoint"] as? String, !mount.isEmpty { break }
+            Thread.sleep(forTimeInterval: 0.4)
+            waited += 0.4
+        }
+        let result = FormattedVolumeVerifier.check(expectedLabel: job.label, expectedFS: job.fs, info: info)
+        emit(result.confirmed ? .info : .warning, result.line)
+    }
+
+    private func holdIdleSleepAssertion() {
+        guard !sleepAssertionHeld else { return }
+        var assertionID: IOPMAssertionID = 0
+        let status = IOPMAssertionCreateWithName(
+            kIOPMAssertionTypePreventUserIdleSystemSleep as CFString,
+            IOPMAssertionLevel(kIOPMAssertionLevelOn),
+            "Wipeout is formatting a drive" as CFString,
+            &assertionID
+        )
+        if status == kIOReturnSuccess {
+            sleepAssertionID = assertionID
+            sleepAssertionHeld = true
+        }
+    }
+
+    private func releaseIdleSleepAssertion() {
+        guard sleepAssertionHeld else { return }
+        IOPMAssertionRelease(sleepAssertionID)
+        sleepAssertionHeld = false
+        sleepAssertionID = 0
+    }
+
+    private func requestNotificationAuthorizationIfNeeded() {
+        guard Bundle.main.bundleURL.pathExtension == "app" else { return }
+        guard !askedForNotificationAuthorization else { return }
+        askedForNotificationAuthorization = true
+        UNUserNotificationCenter.current().requestAuthorization(options: [.alert]) { _, _ in }
+    }
+
+    private func postJobNotification(_ body: String) {
+        guard Bundle.main.bundleURL.pathExtension == "app" else { return }
+        let center = UNUserNotificationCenter.current()
+        center.getNotificationSettings { settings in
+            guard settings.authorizationStatus == .authorized || settings.authorizationStatus == .provisional else {
+                return
+            }
+            let content = UNMutableNotificationContent()
+            content.title = "Wipeout"
+            content.body = body
+            let request = UNNotificationRequest(
+                identifier: "wipeout-job-\(UUID().uuidString)",
+                content: content,
+                trigger: nil
+            )
+            center.add(request, withCompletionHandler: nil)
+        }
+    }
+
     /// Mount point of the formatted data partition. Uses diskutil's MountPoint
     /// for the slice that belongs to this disk, never `/Volumes/<label>`, which
     /// can already be taken by another volume.
     static func formattedMountPoint(diskID: String, scheme: String) -> String? {
-        let slices = scheme == "GPT" ? ["\(diskID)s2", "\(diskID)s1"] : ["\(diskID)s1", "\(diskID)s2"]
+        let slices = formattedPartitionID(diskID: diskID, scheme: scheme)
         for ident in slices {
             let r = shell("/usr/sbin/diskutil", ["info", "-plist", ident])
             guard r.status == 0, let d = plist(r.out) else { continue }
@@ -1452,13 +1545,14 @@ final class FormatRunner: ObservableObject {
         if [ "$DEEP" -eq 1 ]; then
           step "Writing zeros to all ${MB} MiB (this takes a while)…"
           verify_target
-          echo "@@CMD diskutil zeroDisk force $DISK"
+          echo "@@CMD diskutil secureErase 0 $DISK"
           if [ "$DRY" -eq 0 ]; then
             ZERO_LOG=$(/usr/bin/mktemp /tmp/wipeout-zero.XXXXXX)
             ZERO_START=$(/bin/date +%s)
-            # zeroDisk still asks "Proceed? (y/N)" even with force, and a closed
-            # stdin cancels the erase while diskutil still exits 0.
-            printf 'y\n' | "$DISKUTIL" zeroDisk force "$DISK" >"$ZERO_LOG" 2>&1 &
+            # secureErase 0 is a single-pass zero fill and does not prompt.
+            # Keep the same redirected capture so the Finished erase check
+            # still sees a clean line.
+            "$DISKUTIL" secureErase 0 "$DISK" >"$ZERO_LOG" 2>&1 &
             ZERO_PID=$!
             ZERO_LAST_NOTE=$ZERO_START
             emit_zero_progress 0
@@ -1485,7 +1579,7 @@ final class FormatRunner: ObservableObject {
               exit 11
             fi
             case "$ZERO_LOWER" in
-              *"forced zerodisk canceled"*|*"forced zerodisk cancelled"*)
+              *"forced zerodisk canceled"*|*"forced zerodisk cancelled"*|*"diskutil: interrupted"*)
                 err "Deep wipe was canceled. The disk was not zeroed."
                 exit 11
                 ;;

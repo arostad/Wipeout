@@ -419,6 +419,8 @@ struct ContentView: View {
     @State private var selectedIdentity: String = ""
     @State private var fs: FSChoice = .exfat
     @State private var volumeName: String = "USB"
+    @State private var fsPickedForIdentity: [String: FSChoice] = [:]
+    @State private var applyingDeviceDefaults = false
     @State private var showInternal: Bool = false
     @State private var dryRun: Bool = false
     @State private var deepWipe: Bool = false
@@ -453,9 +455,7 @@ struct ContentView: View {
     }
 
     private var deepWipeEstimate: String {
-        guard let d = selected else { return "zeroes the entire device before formatting" }
-        let minutes = max(1, Int(Double(d.sizeBytes) / (90.0 * 1_000_000) / 60.0))
-        return "full zero pass, roughly \(minutes) min at typical USB 3 speed"
+        DeepWipeEstimate.dialogText(for: selected) ?? "zeroes the entire device before formatting"
     }
 
     private var canFormat: Bool {
@@ -564,10 +564,17 @@ struct ContentView: View {
                         .fixedSize()
                         .disabled(runner.isRunning)
                         .onChange(of: fs) { newValue in
+                            if !applyingDeviceDefaults, let identity = selected?.identityKey, !identity.isEmpty {
+                                fsPickedForIdentity[identity] = newValue
+                            }
                             if volumeName.isEmpty || FSChoice.automaticLabels.contains(volumeName) {
                                 volumeName = newValue.defaultLabel(for: selected)
                             }
                         }
+                        Text(FormatDefaults.filesystemHint)
+                            .font(.custom("Helvetica Neue", size: 11))
+                            .foregroundColor(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
                         // Only if NTFS is the current selection without a driver; otherwise
                         // the disabled menu item carries the hint and this line stays gone
                         // so the layout under the picker does not shift.
@@ -783,13 +790,14 @@ struct ContentView: View {
             Button(dryRun ? "Preview" : "Erase", role: .destructive) { launch() }
         } message: {
             if let d = selected {
-                Text("""
-                \(d.mediaName) — \(d.sizeString)
-                Stable ID: \(d.stableIDLabel)
-                Volumes: \(d.volumeSummary)
-
-                Every partition on this device will be destroyed and replaced with one \(fs.diskutilType(ntfsPersonality: runner.ntfsFormatter?.personality)) partition named \(FormatRunner.sanitize(volumeName, for: fs)) on \(fs.allowsSchemeOverride ? uefiScheme : fs.scheme).\(deepWipe ? "\n\nDeep wipe is on: \(deepWipeEstimate)" : "")
-                """)
+                Text(EraseConfirmation.message(
+                    disk: d,
+                    fs: fs,
+                    volumeName: volumeName,
+                    scheme: fs.allowsSchemeOverride ? uefiScheme : fs.scheme,
+                    filesystemType: fs.diskutilType(ntfsPersonality: runner.ntfsFormatter?.personality),
+                    deepWipe: deepWipe
+                ))
             }
         }
     }
@@ -989,12 +997,22 @@ struct ContentView: View {
         runner.appendLocal("The selected drive changed or was removed. Pick a drive again.")
     }
 
-    /// Switching devices updates the default label, but never a name the user typed.
+    /// Switching devices updates the default label and, for SD cards, the
+    /// filesystem, unless the user already chose those for this device.
     private func applyDeviceDefaults(for id: String) {
         let disk = disks.first(where: { $0.id == id })
+        applyingDeviceDefaults = true
+        if let disk {
+            if let picked = fsPickedForIdentity[disk.identityKey] {
+                fs = picked
+            } else {
+                fs = FormatDefaults.filesystem(for: disk)
+            }
+        }
         if volumeName.isEmpty || FSChoice.automaticLabels.contains(volumeName) {
             volumeName = fs.defaultLabel(for: disk)
         }
+        applyingDeviceDefaults = false
     }
 
     private func launch() {
