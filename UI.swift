@@ -38,6 +38,7 @@ struct WipeoutApp: App {
             SettingsView()
         }
         .windowResizability(.contentSize)
+        .defaultSize(width: 380, height: 120)
     }
 }
 
@@ -46,10 +47,41 @@ struct WipeoutApp: App {
 enum SettingsWindow {
     static func open() {
         NSApplication.shared.activate(ignoringOtherApps: true)
-        if NSApp.sendAction(Selector(("showSettingsWindow:")), to: nil, from: nil) {
-            return
+        if bringExistingToFront() { return }
+        _ = sendSettingsAction()
+        // sendAction can report success without showing the SwiftUI Settings
+        // scene. Invoke the Wipeout > Settings… item if the window is still missing.
+        DispatchQueue.main.async {
+            if bringExistingToFront() { return }
+            _ = clickSettingsMenuItem()
         }
-        NSApp.sendAction(Selector(("showPreferencesWindow:")), to: nil, from: nil)
+    }
+
+    @discardableResult
+    private static func bringExistingToFront() -> Bool {
+        guard let window = NSApp.windows.first(where: {
+            $0.title.localizedCaseInsensitiveContains("Settings")
+                || $0.title.localizedCaseInsensitiveContains("Preferences")
+        }) else { return false }
+        window.makeKeyAndOrderFront(nil)
+        return true
+    }
+
+    @discardableResult
+    private static func sendSettingsAction() -> Bool {
+        if NSApp.sendAction(Selector(("showSettingsWindow:")), to: nil, from: nil) {
+            return true
+        }
+        return NSApp.sendAction(Selector(("showPreferencesWindow:")), to: nil, from: nil)
+    }
+
+    @discardableResult
+    private static func clickSettingsMenuItem() -> Bool {
+        guard let appMenu = NSApp.mainMenu?.items.first?.submenu else { return false }
+        guard let item = appMenu.items.first(where: {
+            $0.title.hasPrefix("Settings") || $0.title.hasPrefix("Preferences")
+        }), let action = item.action else { return false }
+        return NSApp.sendAction(action, to: item.target, from: item)
     }
 }
 
@@ -433,7 +465,8 @@ private struct SettingsView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            LabeledRow("App icon") {
+            HStack(alignment: .firstTextBaseline, spacing: 10) {
+                Text("App icon")
                 Picker("", selection: $appIconChoice) {
                     ForEach(AppIconChoice.allCases) { choice in
                         Text(choice.title).tag(choice.rawValue)
@@ -448,10 +481,10 @@ private struct SettingsView: View {
             Text("Notifications always use your system icon style.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
+                .fixedSize()
         }
         .padding(20)
-        .frame(minWidth: 320)
+        .fixedSize()
         .onAppear {
             AppIconController.shared.start()
         }
@@ -889,10 +922,18 @@ struct ContentView: View {
 
     @ViewBuilder
     private var settingsToolbarButton: some View {
-        Button {
-            SettingsWindow.open()
-        } label: {
-            ToolbarIconLabel(title: "Settings", systemImage: "gearshape")
+        Group {
+            if #available(macOS 14.0, *) {
+                SettingsLink {
+                    ToolbarIconLabel(title: "Settings", systemImage: "gearshape")
+                }
+            } else {
+                Button {
+                    SettingsWindow.open()
+                } label: {
+                    ToolbarIconLabel(title: "Settings", systemImage: "gearshape")
+                }
+            }
         }
         .help("Settings")
         // Trailing inset from the title-bar edge; Settings is always rightmost.

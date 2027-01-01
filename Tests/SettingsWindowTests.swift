@@ -15,7 +15,7 @@ final class SettingsWindowTests: XCTestCase {
         let ui = try uiSource()
         XCTAssertTrue(ui.contains("Settings {\n            SettingsView()"), "Wipeout must use the SwiftUI Settings scene")
         XCTAssertTrue(ui.contains("private struct SettingsView: View"), "Settings window view is missing")
-        XCTAssertTrue(ui.contains("LabeledRow(\"App icon\")"), "Settings must keep the App icon choice")
+        XCTAssertTrue(ui.contains("Text(\"App icon\")"), "Settings must keep the App icon choice")
         XCTAssertTrue(
             ui.contains("Notifications always use your system icon style."),
             "Settings must say notifications follow the system icon style"
@@ -54,8 +54,10 @@ final class SettingsWindowTests: XCTestCase {
         XCTAssertTrue(ui.contains("ToolbarIconLabel(title: \"Settings\", systemImage: \"gearshape\")"))
         XCTAssertTrue(ui.contains("static let iconTextSpacing: CGFloat = 3"))
         XCTAssertTrue(ui.contains("aboutToolbarButton\n        settingsToolbarButton"))
+        XCTAssertTrue(ui.contains("SettingsLink {"), "macOS 14+ toolbar Settings must use SettingsLink")
         XCTAssertTrue(ui.contains("SettingsWindow.open()"))
         XCTAssertTrue(ui.contains("showSettingsWindow:"))
+        XCTAssertTrue(ui.contains(".fixedSize()"), "Settings must hug its content instead of stretching wide")
     }
 
     func testBuildVersionIs0425() throws {
