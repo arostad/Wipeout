@@ -231,15 +231,20 @@ final class AppBundleRenameTests: XCTestCase {
             executablePath: lowercase.appendingPathComponent("Contents/MacOS/wipeout").path
         )
         XCTAssertEqual(resolved.lastPathComponent, "Wipeout.app")
+        let expectedShell = resolved
+            .appendingPathComponent("Contents/Resources/Shell.efi")
+            .standardizedFileURL
         XCTAssertEqual(
-            FormatRunner.shellBinaryURL(bundleURL: resolved)?.lastPathComponent,
-            "Shell.efi"
+            FormatRunner.shellBinaryURL(bundleURL: resolved)?.standardizedFileURL.path,
+            expectedShell.path
         )
-        XCTAssertTrue(
-            FileManager.default.fileExists(
-                atPath: resolved.appendingPathComponent("Contents/Resources/Shell.efi").path
-            )
-        )
+        XCTAssertTrue(FileManager.default.fileExists(atPath: expectedShell.path))
+
+        let expectedHelper = resolved
+            .appendingPathComponent("Contents/MacOS/wipeout-id")
+            .standardizedFileURL
+        XCTAssertTrue(FileManager.default.isExecutableFile(atPath: expectedHelper.path))
+        XCTAssertEqual(try String(contentsOf: expectedHelper, encoding: .utf8), "wipeout-id")
 
         let scriptDir = tempRoot.appendingPathComponent("stage", isDirectory: true)
         try FileManager.default.createDirectory(at: scriptDir, withIntermediateDirectories: true)
