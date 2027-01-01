@@ -194,7 +194,7 @@ jobs:
         with:
           tag_name: latest
           name: Latest
-          body: Apple Silicon build of wipeout. This file is replaced on every push to main. The published archive is Wipeout.app.zip (top-level Wipeout.app) so 0.4.15 and older in-app updaters keep working. GitHub serves the same file at wipeout.app.zip, which 0.4.16 and later updaters request.
+          body: Apple Silicon build of Wipeout. This file is replaced on every push to main. The published archive is Wipeout.app.zip (top-level Wipeout.app) so 0.4.15 and older in-app updaters keep working. GitHub serves the same file at wipeout.app.zip, which 0.4.16 and later updaters request.
           files: |
             Wipeout.app.zip
             Wipeout.app.zip.sha256
