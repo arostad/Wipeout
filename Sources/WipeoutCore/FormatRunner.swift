@@ -951,7 +951,7 @@ final class FormatRunner: ObservableObject {
                     if ns.code == NSFileWriteNoPermissionError || ns.code == 513 || ns.code == 1 {
                         blocked = true
                         out.append((.error, "macOS blocked writing to the removable volume."))
-                        out.append((.warning, "Allow wipeout under Privacy & Security > Files and Folders > Removable Volumes, then run again. The drive is already formatted, so a rerun only re-stages the files."))
+                        out.append((.warning, "Allow Wipeout under Privacy & Security > Files and Folders > Removable Volumes, then run again. The drive is already formatted, so a rerun only re-stages the files."))
                     } else {
                         out.append((.error, "Staging failed: \(error.localizedDescription)"))
                     }
@@ -1349,7 +1349,7 @@ final class FormatRunner: ObservableObject {
           refuse_duplicates
         }
 
-        echo "=== wipeout $(date '+%Y-%m-%d %H:%M:%S') ($(id -un)) ==="
+        echo "=== Wipeout $(date '+%Y-%m-%d %H:%M:%S') ($(id -un)) ==="
         info "Target: $NAME ($MEDIA, $SIZESTR) -> $FRIENDLY ($SCHEME), label $VOLNAME"
         if [ "$UEFI" -eq 1 ]; then info "Mode: UEFI shell boot media"; fi
         if [ "$DEEP" -eq 1 ]; then info "Mode: deep wipe (full zero pass)"; fi
