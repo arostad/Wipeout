@@ -9,7 +9,9 @@ final class FinderIconOverrideTests: XCTestCase {
             isTranslocated: false,
             volumeIsReadOnly: false,
             isWritable: true,
-            hasCustomIcon: true
+            hasCustomIcon: true,
+            bundleIsSymlink: false,
+            iconIsSymlink: false
         )
         XCTAssertEqual(FinderIconCleanupPolicy.action(state: custom), .clear)
         custom.hasCustomIcon = false
@@ -27,7 +29,9 @@ final class FinderIconOverrideTests: XCTestCase {
                     isTranslocated: false,
                     volumeIsReadOnly: true,
                     isWritable: false,
-                    hasCustomIcon: true
+                    hasCustomIcon: true,
+                    bundleIsSymlink: false,
+                    iconIsSymlink: false
                 )
             },
             remove: { _ in
@@ -59,7 +63,9 @@ final class FinderIconOverrideTests: XCTestCase {
                     isTranslocated: false,
                     volumeIsReadOnly: false,
                     isWritable: true,
-                    hasCustomIcon: true
+                    hasCustomIcon: true,
+                    bundleIsSymlink: false,
+                    iconIsSymlink: false
                 )
             },
             remove: { _ in false },
@@ -86,7 +92,9 @@ final class FinderIconOverrideTests: XCTestCase {
                     isTranslocated: false,
                     volumeIsReadOnly: false,
                     isWritable: true,
-                    hasCustomIcon: false
+                    hasCustomIcon: false,
+                    bundleIsSymlink: false,
+                    iconIsSymlink: false
                 )
             },
             remove: { _ in
@@ -113,9 +121,28 @@ final class FinderIconOverrideTests: XCTestCase {
             isTranslocated: true,
             volumeIsReadOnly: false,
             isWritable: true,
-            hasCustomIcon: true
+            hasCustomIcon: true,
+            bundleIsSymlink: false,
+            iconIsSymlink: false
         )
         XCTAssertEqual(FinderIconCleanupPolicy.action(state: state), .skip(.translocated))
+    }
+
+    func testSymlinkBundleOrIconSkipsCleanup() {
+        var state = FinderBundleState(
+            path: "/Apps/Wipeout.app",
+            isAppBundle: true,
+            isTranslocated: false,
+            volumeIsReadOnly: false,
+            isWritable: true,
+            hasCustomIcon: true,
+            bundleIsSymlink: true,
+            iconIsSymlink: false
+        )
+        XCTAssertEqual(FinderIconCleanupPolicy.action(state: state), .skip(.symlink))
+        state.bundleIsSymlink = false
+        state.iconIsSymlink = true
+        XCTAssertEqual(FinderIconCleanupPolicy.action(state: state), .skip(.symlink))
     }
 
     func testInspectorSeesCustomIconFileAndWritableBundle() throws {

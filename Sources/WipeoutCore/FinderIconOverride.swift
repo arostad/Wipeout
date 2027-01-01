@@ -7,6 +7,7 @@ enum FinderIconSkipReason: String, Equatable {
     case translocated
     case readOnlyVolume
     case notWritable
+    case symlink
 }
 
 /// Snapshot of the running bundle used to decide leftover cleanup.
@@ -17,6 +18,8 @@ struct FinderBundleState: Equatable {
     var volumeIsReadOnly: Bool
     var isWritable: Bool
     var hasCustomIcon: Bool
+    var bundleIsSymlink: Bool
+    var iconIsSymlink: Bool
 }
 
 enum FinderIconCleanupAction: Equatable {
@@ -32,6 +35,7 @@ enum FinderIconCleanupPolicy {
         if state.isTranslocated { return .skip(.translocated) }
         if state.volumeIsReadOnly { return .skip(.readOnlyVolume) }
         if !state.isWritable { return .skip(.notWritable) }
+        if state.bundleIsSymlink || state.iconIsSymlink { return .skip(.symlink) }
         return state.hasCustomIcon ? .clear : .none
     }
 }
@@ -45,14 +49,23 @@ enum FinderBundleInspector {
     static func inspect(_ bundle: URL, fileManager: FileManager = .default) -> FinderBundleState {
         let path = bundle.path
         let isApp = bundle.pathExtension.lowercased() == "app"
+        let iconPath = bundle.appendingPathComponent(customIconFileName).path
         return FinderBundleState(
             path: path,
             isAppBundle: isApp,
             isTranslocated: isTranslocated(bundle),
             volumeIsReadOnly: volumeIsReadOnly(bundle),
             isWritable: fileManager.isWritableFile(atPath: path),
-            hasCustomIcon: hasCustomIcon(bundle, fileManager: fileManager)
+            hasCustomIcon: hasCustomIcon(bundle, fileManager: fileManager),
+            bundleIsSymlink: isSymlink(path),
+            iconIsSymlink: isSymlink(iconPath)
         )
+    }
+
+    static func isSymlink(_ path: String) -> Bool {
+        var info = stat()
+        guard lstat(path, &info) == 0 else { return false }
+        return (info.st_mode & S_IFMT) == S_IFLNK
     }
 
     static func isTranslocated(_ bundle: URL) -> Bool {
@@ -77,7 +90,7 @@ enum FinderBundleInspector {
         var info = [UInt8](repeating: 0, count: 32)
         let read = info.withUnsafeMutableBytes { buffer -> Int in
             guard let base = buffer.baseAddress else { return -1 }
-            return getxattr(path, finderInfoAttribute, base, buffer.count, 0, 0)
+            return getxattr(path, finderInfoAttribute, base, buffer.count, 0, XATTR_NOFOLLOW)
         }
         guard read >= 10 else { return false }
         let flags = UInt16(info[8]) << 8 | UInt16(info[9])
@@ -85,15 +98,15 @@ enum FinderBundleInspector {
     }
 
     /// Remove Icon\r and clear the FinderInfo custom-icon flag. Returns false
-    /// when the bundle cannot be updated. Never throws.
+    /// when the bundle cannot be updated. Never throws. Symlink paths are refused.
     static func removeCustomIcon(_ bundle: URL, fileManager: FileManager = .default) -> Bool {
-        let iconFile = bundle.appendingPathComponent(customIconFileName)
-        if fileManager.fileExists(atPath: iconFile.path) {
-            do {
-                try fileManager.removeItem(at: iconFile)
-            } catch {
-                return false
-            }
+        _ = fileManager
+        if isSymlink(bundle.path) { return false }
+        let iconPath = bundle.appendingPathComponent(customIconFileName).path
+        if isSymlink(iconPath) { return false }
+        var info = stat()
+        if lstat(iconPath, &info) == 0 {
+            if unlink(iconPath) != 0 { return false }
         }
         return clearCustomIconFlag(bundle.path)
     }
@@ -102,7 +115,7 @@ enum FinderBundleInspector {
         var info = [UInt8](repeating: 0, count: 32)
         let read = info.withUnsafeMutableBytes { buffer -> Int in
             guard let base = buffer.baseAddress else { return -1 }
-            return getxattr(path, finderInfoAttribute, base, buffer.count, 0, 0)
+            return getxattr(path, finderInfoAttribute, base, buffer.count, 0, XATTR_NOFOLLOW)
         }
         if read < 0 { return true }
         guard read >= 10 else { return true }
@@ -113,7 +126,7 @@ enum FinderBundleInspector {
         info[9] = UInt8(flags & 0xff)
         let wrote = info.withUnsafeBytes { buffer -> Int32 in
             guard let base = buffer.baseAddress else { return -1 }
-            return setxattr(path, finderInfoAttribute, base, read, 0, 0)
+            return setxattr(path, finderInfoAttribute, base, read, 0, XATTR_NOFOLLOW)
         }
         return wrote == 0
     }
