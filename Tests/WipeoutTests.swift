@@ -1200,7 +1200,8 @@ final class WipeoutTests: XCTestCase {
         )
         XCTAssertEqual(failed.status, 11, failed.log)
         XCTAssertFalse(failed.partitioned, failed.log)
-        XCTAssertTrue(failed.log.contains("zeroDisk) failed") || failed.log.contains("Deep wipe"), failed.log)
+        XCTAssertTrue(failed.log.contains("secureErase) failed") || failed.log.contains("Deep wipe"), failed.log)
+        XCTAssertFalse(failed.log.contains("zeroDisk) failed"), failed.log)
     }
 
     func testDeepWipeScriptRefusesASwapAfterZeroing() throws {
@@ -2271,6 +2272,67 @@ final class WipeoutTests: XCTestCase {
         XCTAssertFalse(mismatched.confirmed)
         XCTAssertTrue(mismatched.line.contains("label is UNTITLED, expected SD"), mismatched.line)
         XCTAssertTrue(mismatched.line.contains("expected exFAT"), mismatched.line)
+    }
+
+    func testPostWipeVerifyRequiresTheRecordedDeviceIdentity() throws {
+        let recorded = try XCTUnwrap(DiskScanner.disk(
+            from: try fixture("usb-disk4-info.plist"),
+            ident: "disk4",
+            volumes: [],
+            bootWholes: []
+        ))
+        XCTAssertNil(FormattedVolumeVerifier.identityWarning(
+            recorded: recorded,
+            wholeDiskInfo: try fixture("usb-disk4-info.plist")
+        ))
+
+        let swapped = FormattedVolumeVerifier.identityWarning(
+            recorded: recorded,
+            wholeDiskInfo: try fixture("usb-disk4-swapped-info.plist")
+        )
+        XCTAssertEqual(swapped, "Not verified: disk4 is not the same device that was formatted.")
+
+        let unread = FormattedVolumeVerifier.identityWarning(recorded: recorded, wholeDiskInfo: nil)
+        XCTAssertEqual(unread, "Not verified: could not read disk4 to confirm it is the same device.")
+
+        let empty = FormattedVolumeVerifier.identityWarning(recorded: recorded, wholeDiskInfo: Data())
+        XCTAssertEqual(empty, "Not verified: could not read disk4 to confirm it is the same device.")
+    }
+
+    func testUserEditedLabelIsKeptEvenWhenItMatchesADefault() {
+        XCTAssertFalse(VolumeLabelEditing.userEdited(afterInput: "USB", applyingDefault: true))
+        XCTAssertTrue(VolumeLabelEditing.userEdited(afterInput: "USB", applyingDefault: false))
+        XCTAssertTrue(VolumeLabelEditing.userEdited(afterInput: "SD", applyingDefault: false))
+        XCTAssertFalse(VolumeLabelEditing.userEdited(afterInput: "", applyingDefault: false))
+
+        let sd = Disk(
+            id: "disk4",
+            mediaName: "Built In SDXC Reader",
+            sizeBytes: 1_990_000_000,
+            busProtocol: "Secure Digital",
+            isInternal: true,
+            isRemovable: true,
+            isEjectable: true,
+            isSolidState: false,
+            isBootDisk: false,
+            volumeNames: [],
+            category: .sdCard,
+            diskUUID: "SD-UUID",
+            mediaUUID: "",
+            serial: ""
+        )
+        XCTAssertEqual(
+            VolumeLabelEditing.label(current: "USB", userEdited: true, fs: .fat32, disk: sd),
+            "USB"
+        )
+        XCTAssertEqual(
+            VolumeLabelEditing.label(current: "USB", userEdited: false, fs: .fat32, disk: sd),
+            "SD"
+        )
+        XCTAssertEqual(
+            VolumeLabelEditing.label(current: "", userEdited: false, fs: .exfat, disk: sd),
+            "SD"
+        )
     }
 
     func testJobHelpersForSleepNotificationsAndEmptyRescan() throws {

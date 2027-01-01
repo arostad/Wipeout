@@ -80,9 +80,6 @@ enum FSChoice: String, CaseIterable, Identifiable {
 
     var defaultLabel: String { self == .uefiShell ? "UEFISHELL" : "USB" }
 
-    /// Labels the app fills in. A user-typed label is left alone.
-    static let automaticLabels: Set<String> = ["USB", "SD", "UEFISHELL"]
-
     func defaultLabel(for disk: Disk?) -> String {
         if self == .uefiShell { return "UEFISHELL" }
         return disk?.defaultVolumeLabel ?? "USB"
@@ -782,11 +779,20 @@ final class FormatRunner: ObservableObject {
         } else {
             let what = "\(j.disk.sizeString) \(FormatRunner.friendlyFS(j.fs)) (\(j.scheme))"
             emit(.success, "Done. \(j.label) is ready: \(what).")
-            verifyFormattedVolume(job: j)
-            outcome = .success(title: "Drive ready", detail: "\(j.label) on \(j.disk.id) — \(what). Eject it before unplugging.")
-            readyDisk = j.disk
-            readyKey = j.key
-            postJobNotification(JobNotificationText.success(label: j.label))
+            // Keep the job running until the off-main verify finishes so the
+            // main thread is not blocked on diskutil.
+            DispatchQueue.global(qos: .userInitiated).async {
+                let result = FormatRunner.formattedVolumeResult(job: j)
+                DispatchQueue.main.async {
+                    self.emit(result.confirmed ? .info : .warning, result.line)
+                    self.outcome = .success(title: "Drive ready", detail: "\(j.label) on \(j.disk.id) — \(what). Eject it before unplugging.")
+                    self.readyDisk = j.disk
+                    self.readyKey = j.key
+                    self.postJobNotification(JobNotificationText.success(label: j.label))
+                    self.cleanupJob()
+                }
+            }
+            return
         }
         cleanupJob()
     }
@@ -1030,11 +1036,34 @@ final class FormatRunner: ObservableObject {
         scheme == "GPT" ? ["\(diskID)s2", "\(diskID)s1"] : ["\(diskID)s1", "\(diskID)s2"]
     }
 
-    private func verifyFormattedVolume(job: Job) {
+    /// Confirm the recorded device is still present, then check the new volume.
+    /// Safe to call off the main thread.
+    static func formattedVolumeResult(jobDisk: Disk, fs: FSChoice, label: String, scheme: String) -> FormattedVolumeVerifier.Result {
+        let whole = shell("/usr/sbin/diskutil", ["info", "-plist", jobDisk.devNode])
+        let wholeData = whole.status == 0 ? whole.out : nil
+        var liveSerial = ""
+        if let wholeData, let info = plist(wholeData) {
+            liveSerial = DiskScanner.usableSerial(DiskScanner.serialFromInfo(info))
+            if liveSerial.isEmpty {
+                var liveProtocol = jobDisk.busProtocol
+                if let proto = info["BusProtocol"] as? String, !proto.isEmpty {
+                    liveProtocol = proto
+                }
+                liveSerial = DiskScanner.hardwareSerial(bsdName: jobDisk.id, busProtocol: liveProtocol)
+            }
+        }
+        if let warning = FormattedVolumeVerifier.identityWarning(
+            recorded: jobDisk,
+            wholeDiskInfo: wholeData,
+            liveSerial: liveSerial
+        ) {
+            return FormattedVolumeVerifier.Result(confirmed: false, line: warning)
+        }
+
         var info: [String: Any]?
         var waited = 0.0
         while waited <= 2.0 {
-            for ident in FormatRunner.formattedPartitionID(diskID: job.disk.id, scheme: job.scheme) {
+            for ident in FormatRunner.formattedPartitionID(diskID: jobDisk.id, scheme: scheme) {
                 let r = shell("/usr/sbin/diskutil", ["info", "-plist", ident])
                 guard r.status == 0, let d = plist(r.out) else { continue }
                 let content = ((d["Content"] as? String) ?? "").uppercased()
@@ -1046,8 +1075,11 @@ final class FormatRunner: ObservableObject {
             Thread.sleep(forTimeInterval: 0.4)
             waited += 0.4
         }
-        let result = FormattedVolumeVerifier.check(expectedLabel: job.label, expectedFS: job.fs, info: info)
-        emit(result.confirmed ? .info : .warning, result.line)
+        return FormattedVolumeVerifier.check(expectedLabel: label, expectedFS: fs, info: info)
+    }
+
+    private static func formattedVolumeResult(job: Job) -> FormattedVolumeVerifier.Result {
+        formattedVolumeResult(jobDisk: job.disk, fs: job.fs, label: job.label, scheme: job.scheme)
     }
 
     private func holdIdleSleepAssertion() {
@@ -1575,7 +1607,7 @@ final class FormatRunner: ObservableObject {
             /bin/rm -f "$ZERO_LOG"
             ZERO_LOWER=$(printf '%s' "$ZERO_OUT" | /usr/bin/tr '[:upper:]' '[:lower:]')
             if [ "$ZERO_STATUS" -ne 0 ]; then
-              err "Deep wipe (zeroDisk) failed."
+              err "Deep wipe (secureErase) failed."
               exit 11
             fi
             case "$ZERO_LOWER" in

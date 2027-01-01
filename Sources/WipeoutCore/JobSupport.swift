@@ -14,6 +14,24 @@ enum FormatDefaults {
         "FAT32 works almost everywhere but caps files at 4 GB. exFAT handles big files. APFS and Mac OS Extended are Mac-only."
 }
 
+/// Volume-label edits. A typed USB, SD, or UEFISHELL stays until the user
+/// clears the field or the app writes a default.
+enum VolumeLabelEditing {
+    static func userEdited(afterInput text: String, applyingDefault: Bool) -> Bool {
+        if applyingDefault { return false }
+        return !text.isEmpty
+    }
+
+    static func label(
+        current: String,
+        userEdited: Bool,
+        fs: FSChoice,
+        disk: Disk?
+    ) -> String {
+        userEdited ? current : fs.defaultLabel(for: disk)
+    }
+}
+
 enum JobNotificationText {
     static func success(label: String) -> String {
         "Wipeout finished: \(label) is ready"
@@ -73,6 +91,39 @@ enum FormattedVolumeVerifier {
         .compactMap { $0?.lowercased() }
         let haystack = fields.joined(separator: " ")
         return expectedFilesystemTokens(for: fs).contains { haystack.contains($0) }
+    }
+
+    /// Nil when the live whole-disk identity matches the recorded device.
+    /// A missing or unreadable identity is not a pass.
+    static func identityWarning(recorded: Disk, wholeDiskInfo: Data?, liveSerial: String = "") -> String? {
+        guard let wholeDiskInfo, let info = plist(wholeDiskInfo) else {
+            return "Not verified: could not read \(recorded.id) to confirm it is the same device."
+        }
+        let diskUUID = (info["DiskUUID"] as? String) ?? ""
+        let mediaUUID = (info["MediaUUID"] as? String) ?? ""
+        var serial = DiskScanner.usableSerial(DiskScanner.serialFromInfo(info))
+        if serial.isEmpty { serial = DiskScanner.usableSerial(liveSerial) }
+        let size = (info["Size"] as? NSNumber)?.int64Value
+            ?? (info["TotalSize"] as? NSNumber)?.int64Value
+            ?? 0
+        let media = ((info["MediaName"] as? String)
+            ?? (info["IORegistryEntryName"] as? String)
+            ?? "").trimmingCharacters(in: .whitespaces)
+        if diskUUID.isEmpty && mediaUUID.isEmpty && serial.isEmpty {
+            return "Not verified: could not read a stable identifier for \(recorded.id)."
+        }
+        if !DiskScanner.stableIdentityMatches(
+            recorded,
+            diskUUID: diskUUID,
+            mediaUUID: mediaUUID,
+            serial: serial,
+            sizeBytes: size,
+            model: media.isEmpty ? recorded.model : media,
+            vendor: recorded.vendor
+        ) {
+            return "Not verified: \(recorded.id) is not the same device that was formatted."
+        }
+        return nil
     }
 
     static func check(
