@@ -2290,7 +2290,11 @@ final class WipeoutTests: XCTestCase {
             recorded: recorded,
             wholeDiskInfo: try fixture("usb-disk4-swapped-info.plist")
         )
-        XCTAssertEqual(swapped, "Not verified: disk4 is not the same device that was formatted.")
+        XCTAssertEqual(
+            swapped,
+            "Couldn't confirm it's the same drive (it has no serial number). Check the volume in Finder."
+        )
+        XCTAssertFalse(swapped?.contains("Verified:") == true)
 
         let unread = FormattedVolumeVerifier.identityWarning(recorded: recorded, wholeDiskInfo: nil)
         XCTAssertEqual(unread, "Not verified: could not read disk4 to confirm it is the same device.")
@@ -2299,40 +2303,69 @@ final class WipeoutTests: XCTestCase {
         XCTAssertEqual(empty, "Not verified: could not read disk4 to confirm it is the same device.")
     }
 
-    func testUserEditedLabelIsKeptEvenWhenItMatchesADefault() {
-        XCTAssertFalse(VolumeLabelEditing.userEdited(afterInput: "USB", applyingDefault: true))
-        XCTAssertTrue(VolumeLabelEditing.userEdited(afterInput: "USB", applyingDefault: false))
-        XCTAssertTrue(VolumeLabelEditing.userEdited(afterInput: "SD", applyingDefault: false))
-        XCTAssertFalse(VolumeLabelEditing.userEdited(afterInput: "", applyingDefault: false))
+    func testFormatSelectionFollowsDeviceDefaultsUntilTheUserEditsTheLabel() throws {
+        let usb = try XCTUnwrap(DiskScanner.disk(
+            from: try fixture("usb-disk4-info.plist"),
+            ident: "disk4",
+            volumes: [],
+            bootWholes: []
+        ))
+        let sd = try XCTUnwrap(DiskScanner.disk(
+            from: try fixture("builtin-sd-reader-disk4-info.plist"),
+            ident: "disk4",
+            volumes: [],
+            bootWholes: []
+        ))
 
-        let sd = Disk(
-            id: "disk4",
-            mediaName: "Built In SDXC Reader",
-            sizeBytes: 1_990_000_000,
-            busProtocol: "Secure Digital",
-            isInternal: true,
-            isRemovable: true,
-            isEjectable: true,
-            isSolidState: false,
-            isBootDisk: false,
-            volumeNames: [],
-            category: .sdCard,
-            diskUUID: "SD-UUID",
-            mediaUUID: "",
-            serial: ""
-        )
+        var state = FormatSelectionState()
+        // SwiftUI delivers onChange after the default write, so drive that
+        // delayed callback the same way the view does.
+        state.applyDeviceDefaults(for: usb)
+        state.filesystemDidChange(disk: usb)
+        XCTAssertEqual(state.volumeName, "USB")
+        XCTAssertEqual(state.fs, .exfat)
+        XCTAssertFalse(state.userEditedLabel)
+
+        state.applyDeviceDefaults(for: sd)
+        state.filesystemDidChange(disk: sd)
+        XCTAssertEqual(state.volumeName, "SD")
+        XCTAssertEqual(state.fs, .fat32)
+        XCTAssertFalse(state.userEditedLabel)
+        XCTAssertTrue(state.fsPickedForIdentity.isEmpty)
+
+        state.volumeName = "PHOTOS"
+        XCTAssertTrue(state.userEditedLabel)
+        state.applyDeviceDefaults(for: usb)
+        state.filesystemDidChange(disk: usb)
+        XCTAssertEqual(state.volumeName, "PHOTOS")
+        XCTAssertEqual(state.fs, .exfat)
+
+        state.volumeName = ""
+        XCTAssertFalse(state.userEditedLabel)
+        state.applyDeviceDefaults(for: sd)
+        state.filesystemDidChange(disk: sd)
+        XCTAssertEqual(state.volumeName, "SD")
+        XCTAssertEqual(state.lastAppliedDefault, "SD")
+    }
+
+    func testUUIDOnlyIdentityMismatchNeverClaimsAPass() throws {
+        let recorded = try XCTUnwrap(DiskScanner.disk(
+            from: try fixture("usb-disk4-info.plist"),
+            ident: "disk4",
+            volumes: [],
+            bootWholes: []
+        ))
+        XCTAssertTrue(recorded.serial.isEmpty)
+        XCTAssertFalse(recorded.diskUUID.isEmpty)
+        let warning = try XCTUnwrap(FormattedVolumeVerifier.identityWarning(
+            recorded: recorded,
+            wholeDiskInfo: try fixture("usb-disk4-swapped-info.plist")
+        ))
         XCTAssertEqual(
-            VolumeLabelEditing.label(current: "USB", userEdited: true, fs: .fat32, disk: sd),
-            "USB"
+            warning,
+            "Couldn't confirm it's the same drive (it has no serial number). Check the volume in Finder."
         )
-        XCTAssertEqual(
-            VolumeLabelEditing.label(current: "USB", userEdited: false, fs: .fat32, disk: sd),
-            "SD"
-        )
-        XCTAssertEqual(
-            VolumeLabelEditing.label(current: "", userEdited: false, fs: .exfat, disk: sd),
-            "SD"
-        )
+        XCTAssertFalse(warning.hasPrefix("Verified:"))
     }
 
     func testJobHelpersForSleepNotificationsAndEmptyRescan() throws {

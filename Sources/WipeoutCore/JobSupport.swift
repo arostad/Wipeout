@@ -14,21 +14,49 @@ enum FormatDefaults {
         "FAT32 works almost everywhere but caps files at 4 GB. exFAT handles big files. APFS and Mac OS Extended are Mac-only."
 }
 
-/// Volume-label edits. A typed USB, SD, or UEFISHELL stays until the user
-/// clears the field or the app writes a default.
-enum VolumeLabelEditing {
-    static func userEdited(afterInput text: String, applyingDefault: Bool) -> Bool {
-        if applyingDefault { return false }
-        return !text.isEmpty
+/// Format picker and volume-label state. A label or filesystem change counts
+/// as a user edit only when it differs from the last value the app applied.
+struct FormatSelectionState: Equatable {
+    var fs: FSChoice = .exfat
+    var volumeName: String = "USB"
+    var lastAppliedDefault: String = "USB"
+    var lastAppliedFilesystemDefault: FSChoice = .exfat
+    var fsPickedForIdentity: [String: FSChoice] = [:]
+
+    /// Non-empty and different from the last automatic label.
+    var userEditedLabel: Bool {
+        !volumeName.isEmpty && volumeName != lastAppliedDefault
     }
 
-    static func label(
-        current: String,
-        userEdited: Bool,
-        fs: FSChoice,
-        disk: Disk?
-    ) -> String {
-        userEdited ? current : fs.defaultLabel(for: disk)
+    mutating func applyDeviceDefaults(for disk: Disk?) {
+        if let disk {
+            if let picked = fsPickedForIdentity[disk.identityKey] {
+                fs = picked
+            } else {
+                fs = FormatDefaults.filesystem(for: disk)
+            }
+            lastAppliedFilesystemDefault = fs
+        }
+        applyLabelDefaultIfNeeded(disk: disk)
+    }
+
+    /// Call after the filesystem picker changes, including the later SwiftUI
+    /// update cycle. An automatic default equals `lastAppliedFilesystemDefault`.
+    mutating func filesystemDidChange(disk: Disk?) {
+        if fs != lastAppliedFilesystemDefault {
+            if let identity = disk?.identityKey, !identity.isEmpty {
+                fsPickedForIdentity[identity] = fs
+            }
+            lastAppliedFilesystemDefault = fs
+        }
+        applyLabelDefaultIfNeeded(disk: disk)
+    }
+
+    private mutating func applyLabelDefaultIfNeeded(disk: Disk?) {
+        guard !userEditedLabel else { return }
+        let next = fs.defaultLabel(for: disk)
+        volumeName = next
+        lastAppliedDefault = next
     }
 }
 
@@ -121,6 +149,11 @@ enum FormattedVolumeVerifier {
             model: media.isEmpty ? recorded.model : media,
             vendor: recorded.vendor
         ) {
+            let recordedHasSerial = DiskScanner.isUsableSerial(recorded.serial)
+            let recordedHasUUID = !recorded.diskUUID.isEmpty || !recorded.mediaUUID.isEmpty
+            if recordedHasUUID && !recordedHasSerial {
+                return "Couldn't confirm it's the same drive (it has no serial number). Check the volume in Finder."
+            }
             return "Not verified: \(recorded.id) is not the same device that was formatted."
         }
         return nil

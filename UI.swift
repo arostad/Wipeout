@@ -417,11 +417,7 @@ struct ContentView: View {
     @State private var disks: [Disk] = []
     @State private var selectedID: String = ""
     @State private var selectedIdentity: String = ""
-    @State private var fs: FSChoice = .exfat
-    @State private var volumeName: String = "USB"
-    @State private var userEditedLabel = false
-    @State private var fsPickedForIdentity: [String: FSChoice] = [:]
-    @State private var applyingDeviceDefaults = false
+    @State private var formatChoices = FormatSelectionState()
     @State private var showInternal: Bool = false
     @State private var dryRun: Bool = false
     @State private var deepWipe: Bool = false
@@ -436,7 +432,7 @@ struct ContentView: View {
 
     /// Everything that defines a format job. Changing any of it drops the Eject state.
     private var settingsKey: String {
-        "\(selectedID)|\(fs.rawValue)|\(runner.ntfsFormatter?.personality ?? "")|\(FormatRunner.sanitize(volumeName, for: fs))|\(uefiScheme)|\(deepWipe)|\(dryRun)"
+        "\(selectedID)|\(formatChoices.fs.rawValue)|\(runner.ntfsFormatter?.personality ?? "")|\(FormatRunner.sanitize(formatChoices.volumeName, for: formatChoices.fs))|\(uefiScheme)|\(deepWipe)|\(dryRun)"
     }
 
     private var ntfsAvailable: Bool { runner.ntfsFormatter != nil }
@@ -461,8 +457,8 @@ struct ContentView: View {
 
     private var canFormat: Bool {
         guard let d = selected else { return false }
-        if fs.isUefiShell && FormatRunner.shellBinaryURL() == nil { return false }
-        if fs == .ntfs && !ntfsAvailable { return false }
+        if formatChoices.fs.isUefiShell && FormatRunner.shellBinaryURL() == nil { return false }
+        if formatChoices.fs == .ntfs && !ntfsAvailable { return false }
         return !runner.isRunning && d.canWipe
     }
 
@@ -547,7 +543,7 @@ struct ContentView: View {
 
                 LabeledRow("Filesystem") {
                     VStack(alignment: .leading, spacing: 4) {
-                        Picker("", selection: $fs) {
+                        Picker("", selection: $formatChoices.fs) {
                             ForEach(FSChoice.allCases) { choice in
                                 if choice == .ntfs && !ntfsAvailable {
                                     Text("NTFS — needs Paragon or Tuxera")
@@ -564,20 +560,8 @@ struct ContentView: View {
                         .labelsHidden()
                         .fixedSize()
                         .disabled(runner.isRunning)
-                        .onChange(of: fs) { newValue in
-                            if !applyingDeviceDefaults, let identity = selected?.identityKey, !identity.isEmpty {
-                                fsPickedForIdentity[identity] = newValue
-                            }
-                            if !userEditedLabel {
-                                applyingDeviceDefaults = true
-                                volumeName = VolumeLabelEditing.label(
-                                    current: volumeName,
-                                    userEdited: userEditedLabel,
-                                    fs: newValue,
-                                    disk: selected
-                                )
-                                applyingDeviceDefaults = false
-                            }
+                        .onChange(of: formatChoices.fs) { _ in
+                            formatChoices.filesystemDidChange(disk: selected)
                         }
                         Text(FormatDefaults.filesystemHint)
                             .font(.custom("Helvetica Neue", size: 11))
@@ -586,7 +570,7 @@ struct ContentView: View {
                         // Only if NTFS is the current selection without a driver; otherwise
                         // the disabled menu item carries the hint and this line stays gone
                         // so the layout under the picker does not shift.
-                        if fs == .ntfs && !ntfsAvailable {
+                        if formatChoices.fs == .ntfs && !ntfsAvailable {
                             Text("NTFS needs Paragon NTFS or Tuxera NTFS for Mac installed")
                                 .font(.caption)
                                 .foregroundColor(.secondary)
@@ -596,24 +580,18 @@ struct ContentView: View {
 
                 LabeledRow("Volume label") {
                     HStack(spacing: 8) {
-                        TextField("e.g. UBUNTU", text: $volumeName)
+                        TextField("e.g. UBUNTU", text: $formatChoices.volumeName)
                             .frame(width: 240)
                             .focused($labelFocused)
                             .onSubmit { labelFocused = false }
                             .disabled(runner.isRunning)
-                            .onChange(of: volumeName) { newValue in
-                                userEditedLabel = VolumeLabelEditing.userEdited(
-                                    afterInput: newValue,
-                                    applyingDefault: applyingDeviceDefaults
-                                )
-                            }
-                        Text("mounts as \(FormatRunner.sanitize(volumeName, for: fs))")
+                        Text("mounts as \(FormatRunner.sanitize(formatChoices.volumeName, for: formatChoices.fs))")
                             .font(.caption)
                             .foregroundColor(.secondary)
                     }
                 }
 
-                if fs.allowsSchemeOverride {
+                if formatChoices.fs.allowsSchemeOverride {
                     LabeledRow("Scheme") {
                         HStack(spacing: 8) {
                             Picker("", selection: $uefiScheme) {
@@ -633,7 +611,7 @@ struct ContentView: View {
                     }
                 }
 
-                if fs.isUefiShell {
+                if formatChoices.fs.isUefiShell {
                     if FormatRunner.shellBinaryURL() == nil {
                         Text("Shell.efi not found. Put it at \(FormatRunner.shellBinaryHint) or in the app bundle's Resources folder.")
                             .font(.caption).bold()
@@ -806,10 +784,10 @@ struct ContentView: View {
             if let d = selected {
                 Text(EraseConfirmation.message(
                     disk: d,
-                    fs: fs,
-                    volumeName: volumeName,
-                    scheme: fs.allowsSchemeOverride ? uefiScheme : fs.scheme,
-                    filesystemType: fs.diskutilType(ntfsPersonality: runner.ntfsFormatter?.personality),
+                    fs: formatChoices.fs,
+                    volumeName: formatChoices.volumeName,
+                    scheme: formatChoices.fs.allowsSchemeOverride ? uefiScheme : formatChoices.fs.scheme,
+                    filesystemType: formatChoices.fs.diskutilType(ntfsPersonality: runner.ntfsFormatter?.personality),
                     deepWipe: deepWipe
                 ))
             }
@@ -1014,22 +992,7 @@ struct ContentView: View {
     /// Switching devices updates the default label and, for SD cards, the
     /// filesystem, unless the user already chose those for this device.
     private func applyDeviceDefaults(for id: String) {
-        let disk = disks.first(where: { $0.id == id })
-        applyingDeviceDefaults = true
-        if let disk {
-            if let picked = fsPickedForIdentity[disk.identityKey] {
-                fs = picked
-            } else {
-                fs = FormatDefaults.filesystem(for: disk)
-            }
-        }
-        volumeName = VolumeLabelEditing.label(
-            current: volumeName,
-            userEdited: userEditedLabel,
-            fs: fs,
-            disk: disk
-        )
-        applyingDeviceDefaults = false
+        formatChoices.applyDeviceDefaults(for: disks.first(where: { $0.id == id }))
     }
 
     private func launch() {
@@ -1044,8 +1007,8 @@ struct ContentView: View {
             runner.appendLocal(DiskScanner.duplicateIdentityMessage)
             return
         }
-        runner.start(disk: d, fs: fs, volumeName: volumeName, dryRun: dryRun, deepWipe: deepWipe,
-                     schemeOverride: fs.allowsSchemeOverride ? uefiScheme : nil,
+        runner.start(disk: d, fs: formatChoices.fs, volumeName: formatChoices.volumeName, dryRun: dryRun, deepWipe: deepWipe,
+                     schemeOverride: formatChoices.fs.allowsSchemeOverride ? uefiScheme : nil,
                      settingsKey: settingsKey)
     }
 }
