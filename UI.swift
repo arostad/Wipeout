@@ -1455,13 +1455,15 @@ private func dynamicColor(light: UInt32, dark: UInt32) -> Color {
 
 extension Color {
     /// Icon orange. Checkbox fills, button edges.
-    static let wipeoutAccent = dynamicColor(light: 0xFE5000, dark: 0xFE5000)
+    static let wipeoutAccent = dynamicColor(light: WipeoutPalette.accent, dark: WipeoutPalette.accent)
     /// Deeper icon orange for fills behind white text (5.0:1 with white).
-    static let wipeoutAccentFill = dynamicColor(light: 0xC93F00, dark: 0xC93F00)
+    static let wipeoutAccentFill = dynamicColor(light: WipeoutPalette.accentFill, dark: WipeoutPalette.accentFill)
+    /// Accent text. Deeper orange on light, lighter orange on dark.
+    static let wipeoutAccentText = dynamicColor(light: WipeoutPalette.accentTextLight, dark: WipeoutPalette.accentTextDark)
     /// Warnings are yellow so they never read as the accent orange.
-    static let wipeoutWarning = dynamicColor(light: 0xB88A00, dark: 0xFFD60A)
-    static let wipeoutSuccess = dynamicColor(light: 0x248A3D, dark: 0x30D158)
-    static let wipeoutError = dynamicColor(light: 0xD70015, dark: 0xFF453A)
+    static let wipeoutWarning = dynamicColor(light: WipeoutPalette.warningTextLight, dark: WipeoutPalette.warningTextDark)
+    static let wipeoutSuccess = dynamicColor(light: WipeoutPalette.successTextLight, dark: WipeoutPalette.successTextDark)
+    static let wipeoutError = dynamicColor(light: WipeoutPalette.errorTextLight, dark: WipeoutPalette.errorTextDark)
 }
 
 /// Filled orange primary button. Ignores the system accent color on purpose.
