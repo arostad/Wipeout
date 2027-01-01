@@ -1,0 +1,4 @@
+NSAppearanceNameAqua windowBackgroundColor #FFFFFF raw=Catalog color: System windowBackgroundColor
+NSAppearanceNameAqua textBackgroundColor #FFFFFF raw=Catalog color: System textBackgroundColor
+NSAppearanceNameDarkAqua windowBackgroundColor #1E1E1E raw=Catalog color: System windowBackgroundColor
+NSAppearanceNameDarkAqua textBackgroundColor #1E1E1E raw=Catalog color: System textBackgroundColor

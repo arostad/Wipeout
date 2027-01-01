@@ -1,0 +1,94 @@
+Wipeout PR #26 verification
+===========================
+
+HEAD SHA: 8a331efde1682471e087bc427cbd0687e7c0eb81
+Branch verified: cursor/settings-0.4.25-5b1b
+Commit subject: Raise accent and status text contrast to 4.5:1 in Dark and Light
+macOS: 26.6.2 (25G83), Darwin 25.6.0, arm64
+
+swift test
+----------
+Result: passed
+Executed 116 tests, with 0 failures (0 unexpected) in 56.686 seconds
+Exit code: 0
+
+Named tests:
+- FinderIconCleanupBehaviorTests.testSymlinkIconLeavesTheOutsideTargetUntouched: passed
+- FinderIconCleanupBehaviorTests.testLeftoverCustomIconIsClearedOnceWhenPresentAndLeftAloneWhenAbsent: passed
+- WipeoutPaletteContrastTests.testTextTintsReachFourPointFiveOnWindowAndConsoleBackgrounds: passed
+
+./build.sh
+----------
+Result: succeeded
+built: build/Wipeout.app  (v0.4.25)
+layered AppIcon.icon compiled with actool
+ad-hoc signed
+
+Measured AppKit backgrounds (sRGB hex)
+--------------------------------------
+Converted NSColor.windowBackgroundColor and NSColor.textBackgroundColor
+under aqua and darkAqua with NSAppearance.performAsCurrentDrawingAppearance.
+
+aqua:
+  NSColor.windowBackgroundColor  #FFFFFF
+  NSColor.textBackgroundColor    #FFFFFF
+darkAqua:
+  NSColor.windowBackgroundColor  #1E1E1E
+  NSColor.textBackgroundColor    #1E1E1E
+
+A live NSWindow with backgroundColor = windowBackgroundColor resolved to the
+same hex values.
+
+Palette contrast tests currently assume:
+  light window #ECECEC, light console #FFFFFF
+  dark window  #323232, dark console  #1E1E1E
+On this macOS 26.6.2 machine, windowBackgroundColor is #FFFFFF in Light and
+#1E1E1E in Dark. Screenshot pixels of the Dark main window sampled around
+#30363E (window) and #282828 (console), which is closer to the assumed Dark
+window token than the catalog color.
+
+Launch
+------
+Defaults were empty before first launch.
+Command: WIPEOUT_SKIP_UPDATE_PING=1 ./build/Wipeout.app/Contents/MacOS/wipeout
+Process stayed up (pid 6587) through the screenshot pass.
+
+Screenshots
+-----------
+main-dark.png
+  Main window "Wipeout Drive Formatter" with Appearance Dark.
+  Dark chrome, About and Settings toolbar buttons, Device/Format/Console layout.
+
+settings-dark.png
+  Wipeout Settings with Appearance Dark.
+  Compact 271x161 window. Appearance picker value Dark. App icon picker value Auto.
+  Note: "Notifications always use your system icon style."
+
+main-light.png
+  Main window with Appearance Light.
+  Light chrome and white console. Same layout as Dark.
+
+settings-light.png
+  Wipeout Settings with Appearance Light.
+  Compact 271x161 window. Appearance picker value Light. App icon picker value Auto.
+  Same note as Dark.
+
+Settings checks
+---------------
+Appearance picker items: Dark, Light, Auto
+App icon picker items: Auto, Light, Dark
+Settings stayed compact and hugged its content in both appearances.
+Appearance changes applied immediately to the main and Settings windows.
+
+UI notes
+--------
+- Light Settings sits on a white main window with a faint edge.
+- Light-mode secondary captions (filesystem help, "mounts as USB") are pale gray on white.
+- Dark-mode layout, labels, and Settings controls were readable.
+- No crash. App stayed running until quit after capture.
+
+Evidence branch
+---------------
+cursor/qa-n1-n2-evidence-5b1b
+Files under qa-n1-n2-verify/
+No PR opened for the evidence branch. PR branch was not changed.
