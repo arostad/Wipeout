@@ -427,7 +427,7 @@ private struct AboutView: View {
     }
 }
 
-/// App preferences. The App icon choice lives here; About no longer hosts it.
+/// App preferences. The Dock icon choice lives here; About no longer hosts it.
 private struct SettingsView: View {
     @AppStorage(AppIconPreference.key) private var appIconChoice = AppIconChoice.automatic.rawValue
 
