@@ -11,7 +11,7 @@ struct WipeoutApp: App {
     }
 
     var body: some Scene {
-        WindowGroup("wipeout Drive Formatter") {
+        WindowGroup("Wipeout Drive Formatter") {
             ContentView()
                 .environmentObject(updateInstall)
                 .frame(minWidth: MainWindowMetrics.minWidth, minHeight: MainWindowMetrics.minHeight)
@@ -21,7 +21,7 @@ struct WipeoutApp: App {
         .windowToolbarStyle(.unifiedCompact)
         .commands { AboutCommands() }
 
-        Window("About wipeout", id: "about") {
+        Window("About Wipeout", id: "about") {
             AboutView()
                 .environmentObject(updateInstall)
         }
@@ -35,7 +35,7 @@ private struct AboutCommands: Commands {
 
     var body: some Commands {
         CommandGroup(replacing: .appInfo) {
-            Button("About wipeout") {
+            Button("About Wipeout") {
                 openWindow(id: "about")
                 NSApplication.shared.activate(ignoringOtherApps: true)
             }
@@ -307,7 +307,7 @@ private struct AboutView: View {
                         .accessibilityHidden(true)
 
                     VStack(alignment: .leading, spacing: 3) {
-                        Text("wipeout")
+                        Text("Wipeout")
                             .font(Wordmark.font)
                             .tracking(Wordmark.tracking)
                         Text("Version \(BuildInfo.version)")
@@ -832,7 +832,7 @@ struct ContentView: View {
             }
         }
         .labelStyle(.titleAndIcon)
-        .help("About wipeout")
+        .help("About Wipeout")
         // Trailing inset from the title-bar edge; About is always rightmost.
         .padding(.trailing, 10)
     }
