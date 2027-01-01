@@ -13,7 +13,7 @@ final class SettingsWindowTests: XCTestCase {
 
     func testSettingsSceneHostsTheAppIconChoice() throws {
         let ui = try uiSource()
-        XCTAssertTrue(ui.contains("Settings {\n            SettingsView()"), "Wipeout must use the SwiftUI Settings scene")
+        XCTAssertTrue(ui.contains("Settings {\n            ThemedRoot {\n                SettingsView()"), "Wipeout must use the SwiftUI Settings scene")
         XCTAssertTrue(ui.contains("private struct SettingsView: View"), "Settings window view is missing")
         XCTAssertTrue(ui.contains("Text(\"Appearance\")"), "Settings must offer the Appearance picker")
         XCTAssertTrue(ui.contains("AppearanceChoice.allCases"), "Appearance must list Dark, Light, and Auto")
