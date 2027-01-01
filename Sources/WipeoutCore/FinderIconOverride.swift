@@ -41,9 +41,10 @@ enum FinderIconPolicy {
         if AppIconPreference.appliesFinderOverride(choice) {
             return .apply(variant)
         }
-        // Automatic restores the bundle icon. Clearing when nothing is custom
-        // would rewrite FinderInfo for no reason.
-        return state.hasCustomIcon ? .clear : .none
+        // Automatic always restores the bundle icon. A leftover Icon\r or
+        // FinderInfo flag from Orange / Black must not survive, even if
+        // detection missed it on a previous launch.
+        return .clear
     }
 }
 

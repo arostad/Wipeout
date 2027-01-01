@@ -97,7 +97,7 @@ final class FinderIconOverrideTests: XCTestCase {
         )
     }
 
-    func testAutomaticClearsOnlyWhenACustomIconExists() {
+    func testAutomaticAlwaysClearsTheFinderCustomIcon() {
         var custom = FinderBundleState(
             path: "/Apps/Wipeout.app",
             isAppBundle: true,
@@ -113,7 +113,7 @@ final class FinderIconOverrideTests: XCTestCase {
         custom.hasCustomIcon = false
         XCTAssertEqual(
             FinderIconPolicy.action(choice: .automatic, variant: .dark, state: custom),
-            .none
+            .clear
         )
     }
 
@@ -151,8 +151,9 @@ final class FinderIconOverrideTests: XCTestCase {
 
         hasCustomIcon = false
         let relaunchAutomatic = applier.apply(choice: .automatic, variant: .light, bundlePath: bundle)
-        XCTAssertEqual(relaunchAutomatic, .none)
-        XCTAssertEqual(writer.calls.count, 2)
+        XCTAssertEqual(relaunchAutomatic, .clear)
+        XCTAssertEqual(writer.calls.count, 3)
+        XCTAssertNil(writer.calls[2].0)
     }
 
     func testInspectorSeesCustomIconFileAndWritableBundle() throws {

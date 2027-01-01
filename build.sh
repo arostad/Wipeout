@@ -119,7 +119,7 @@ else
 fi
 
 # Runtime images for the in-app orange icon and the Orange / Black override.
-for name in AppIcon-light AppIcon-dark AppIcon-light-squircle AppIcon-dark-squircle; do
+for name in AppIcon-light AppIcon-dark AppIcon-light-squircle AppIcon-dark-squircle AppIcon-light-dock AppIcon-dark-dock; do
   src="icon/runtime/${name}.png"
   if [ ! -f "$src" ]; then
     echo "error: missing $src" >&2

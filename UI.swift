@@ -445,6 +445,10 @@ private struct SettingsView: View {
                     AppIconController.shared.applyCurrentChoice()
                 }
             }
+            Text("Notifications always use your system icon style.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
         }
         .padding(20)
         .frame(minWidth: 320)
@@ -1197,6 +1201,11 @@ enum AppIconImages {
         image(named: variant == .dark ? "AppIcon-dark-squircle" : "AppIcon-light-squircle")
     }
 
+    /// Dock and Finder override plate on Apple's 1024 / 824 icon grid.
+    static func dock(for variant: AppIconVariant) -> NSImage? {
+        image(named: variant == .dark ? "AppIcon-dark-dock" : "AppIcon-light-dock")
+    }
+
     private static func image(named name: String) -> NSImage? {
         let url = AppBundleRename.resolvedRunningBundleURL()
             .appendingPathComponent("Contents/Resources/\(name).png")
@@ -1209,7 +1218,7 @@ enum AppIconImages {
 private final class WorkspaceFinderIconWriter: FinderIconWriting {
     func setCustomIcon(_ variant: AppIconVariant?, bundlePath: String) -> Bool {
         if let variant {
-            guard let image = AppIconImages.squircle(for: variant) else { return false }
+            guard let image = AppIconImages.dock(for: variant) else { return false }
             return NSWorkspace.shared.setIcon(image, forFile: bundlePath, options: [])
         }
         return NSWorkspace.shared.setIcon(nil, forFile: bundlePath, options: [])
@@ -1256,11 +1265,10 @@ final class AppIconController {
         let choice = AppIconPreference.choice(from: .standard)
         let systemIsDark = NSApp.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
         let variant = AppIconPreference.resolvedVariant(choice: choice, systemIsDark: systemIsDark)
-        let layered = ProcessInfo.processInfo.operatingSystemVersion.majorVersion >= 26
 
-        if AppIconPreference.usesSystemLayeredDockIcon(choice: choice, supportsLayeredIcon: layered) {
+        if AppIconPreference.usesSystemDockIcon(choice: choice) {
             NSApp.applicationIconImage = nil
-        } else if let image = AppIconImages.squircle(for: variant) {
+        } else if let image = AppIconImages.dock(for: variant) {
             NSApp.applicationIconImage = image
         }
 
@@ -1268,6 +1276,7 @@ final class AppIconController {
         // running app on the chosen icon.
         let bundle = AppBundleRename.resolvedRunningBundleURL()
         finderApplier.apply(choice: choice, variant: variant, bundlePath: bundle.path)
+        NSWorkspace.shared.noteFileSystemChanged(bundle.path)
     }
 }
 
