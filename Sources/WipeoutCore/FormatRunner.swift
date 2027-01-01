@@ -894,6 +894,10 @@ final class FormatRunner: ObservableObject {
     private func ingest(_ rawLine: String) {
         // Progress bars use carriage returns; keep only the latest state.
         let line = rawLine.split(separator: "\r", omittingEmptySubsequences: false).last.map(String.init) ?? rawLine
+        if line.hasPrefix("@@PROGRESS ") {
+            emitProgress(String(line.dropFirst("@@PROGRESS ".count)))
+            return
+        }
         let markers: [(String, LogLevel)] = [("@@STEP ", .step), ("@@INFO ", .info), ("@@OK ", .success),
                                              ("@@WARN ", .warning), ("@@ERR ", .error), ("@@CMD ", .detail)]
         for (m, level) in markers where line.hasPrefix(m) {
@@ -902,6 +906,19 @@ final class FormatRunner: ObservableObject {
             return
         }
         emit(.detail, line)
+    }
+
+    /// Replace the last zero-pass status line instead of appending a new one.
+    private func emitProgress(_ text: String) {
+        if let last = lines.last, last.text.hasPrefix("Zero pass:") {
+            lines[lines.count - 1] = ConsoleLine(id: last.id, level: .info, text: text)
+            if console.hasSuffix(last.text + "\n") {
+                console.removeLast(last.text.count + 1)
+            }
+            console += text + "\n"
+            return
+        }
+        emit(.info, text)
     }
 
     private func emit(_ level: LogLevel, _ text: String) {
@@ -1046,6 +1063,7 @@ final class FormatRunner: ObservableObject {
             "WIPEOUT_VENDOR": disk.vendor,
             "WIPEOUT_MODEL": disk.model,
             "WIPEOUT_WEAK": DiskScanner.isWeakSerial(disk.serial) && disk.diskUUID.isEmpty && disk.mediaUUID.isEmpty ? "1" : "0",
+            "WIPEOUT_ZERO_BPS": String(Int(ZeroPassProgress.bytesPerSecond(isSDCard: disk.isSDCard))),
         ]
     }
 
@@ -1100,9 +1118,49 @@ final class FormatRunner: ObservableObject {
 
         step() { echo "@@STEP $*"; }
         info() { echo "@@INFO $*"; }
+        progress() { echo "@@PROGRESS $*"; }
         ok()   { echo "@@OK $*"; }
         warn() { echo "@@WARN $*"; }
         err()  { echo "@@ERR $*"; }
+
+        elapsed_text() {
+          local s="$1"
+          if [ "$s" -lt 60 ]; then
+            printf '%ss' "$s"
+          else
+            printf '%dm %ds' $((s / 60)) $((s % 60))
+          fi
+        }
+
+        # Live percent only when diskutil prints a standalone N%. The TTY
+        # scale 0%..10%..20% is ignored. Redirected output usually has none.
+        parsed_percent() {
+          local text parsed
+          text=$(/usr/bin/tr '\\r' '\\n' < "$ZERO_LOG" 2>/dev/null | /usr/bin/sed -E 's/[0-9]+%\\.\\.[0-9%.]+//g')
+          parsed=$(printf '%s' "$text" | /usr/bin/grep -oE '[0-9]{1,3}%' | /usr/bin/tail -n 1 | /usr/bin/tr -d '%')
+          printf '%s' "$parsed"
+        }
+
+        emit_zero_progress() {
+          local elapsed="$1"
+          local elapsed_s parsed pct bps
+          elapsed_s=$(elapsed_text "$elapsed")
+          parsed=$(parsed_percent)
+          if [ -n "$parsed" ] && [ "$parsed" -ge 0 ] 2>/dev/null && [ "$parsed" -le 100 ]; then
+            if [ "$parsed" -gt 99 ]; then parsed=99; fi
+            progress "Zero pass: ${parsed}% · ${elapsed_s} elapsed"
+            return
+          fi
+          bps="${WIPEOUT_ZERO_BPS:-40000000}"
+          if [ "$SIZE" -gt 0 ] && [ "$bps" -gt 0 ]; then
+            pct=$(( elapsed * bps * 100 / SIZE ))
+          else
+            pct=0
+          fi
+          if [ "$pct" -gt 99 ]; then pct=99; fi
+          if [ "$pct" -lt 0 ]; then pct=0; fi
+          progress "Zero pass: ~${pct}% · ${elapsed_s} elapsed (estimate)"
+        }
         run() {
           echo "@@CMD $*"
           if [ "$DRY" -eq 1 ]; then return 0; fi
@@ -1395,13 +1453,14 @@ final class FormatRunner: ObservableObject {
             printf 'y\n' | "$DISKUTIL" zeroDisk force "$DISK" >"$ZERO_LOG" 2>&1 &
             ZERO_PID=$!
             ZERO_LAST_NOTE=$ZERO_START
+            emit_zero_progress 0
             while /bin/kill -0 "$ZERO_PID" 2>/dev/null; do
               /bin/sleep 0.2
               if /bin/kill -0 "$ZERO_PID" 2>/dev/null; then
                 ZERO_NOW=$(/bin/date +%s)
-                if [ $((ZERO_NOW - ZERO_LAST_NOTE)) -ge 2 ]; then
+                if [ $((ZERO_NOW - ZERO_LAST_NOTE)) -ge 1 ]; then
                   ZERO_LAST_NOTE=$ZERO_NOW
-                  info "Zero pass still running, $((ZERO_NOW - ZERO_START))s elapsed…"
+                  emit_zero_progress $((ZERO_NOW - ZERO_START))
                 fi
               fi
             done

@@ -163,6 +163,14 @@ struct Disk: Identifiable, Hashable {
         busProtocol.lowercased().contains("secure digital") || isRemovable || isEjectable
     }
 
+    /// Built-in reader or Secure Digital protocol, including cards whose media
+    /// name is reported as an SD card.
+    var isSDCard: Bool {
+        category == .sdCard
+            || busProtocol.lowercased().contains("secure digital")
+            || mediaName.lowercased().contains("sd card")
+    }
+
     /// Shown with "Show internal disks" off. External disks stay listed.
     /// Internal SD, removable, and ejectable media are listed too.
     var isVisibleByDefault: Bool { !isInternal || isDefaultEligibleMedia }

@@ -1049,6 +1049,38 @@ final class WipeoutTests: XCTestCase {
         )
     }
 
+    func testZeroPassProgressLineShowsPercentAndElapsedTime() {
+        XCTAssertEqual(ZeroPassProgress.elapsedText(8), "8s")
+        XCTAssertEqual(ZeroPassProgress.elapsedText(59), "59s")
+        XCTAssertEqual(ZeroPassProgress.elapsedText(60), "1m 0s")
+        XCTAssertEqual(ZeroPassProgress.elapsedText(72), "1m 12s")
+        XCTAssertEqual(
+            ZeroPassProgress.line(percent: 42, elapsedSeconds: 72, isEstimate: false),
+            "Zero pass: 42% · 1m 12s elapsed"
+        )
+        XCTAssertEqual(
+            ZeroPassProgress.line(percent: 3, elapsedSeconds: 8, isEstimate: false),
+            "Zero pass: 3% · 8s elapsed"
+        )
+        XCTAssertEqual(
+            ZeroPassProgress.line(percent: 42, elapsedSeconds: 72, isEstimate: true),
+            "Zero pass: ~42% · 1m 12s elapsed (estimate)"
+        )
+        XCTAssertEqual(ZeroPassProgress.estimatedPercent(elapsedSeconds: 10, sizeBytes: 1_000_000_000, bytesPerSecond: 40_000_000), 40)
+        XCTAssertEqual(ZeroPassProgress.estimatedPercent(elapsedSeconds: 10_000, sizeBytes: 1_000_000, bytesPerSecond: 40_000_000), 99)
+        XCTAssertNil(ZeroPassProgress.parsedPercent(from: "[ / 0%..10%..20%..30%..40%..50%..60%..70%..80%..90%..100% ]"))
+        XCTAssertEqual(ZeroPassProgress.parsedPercent(from: "Writing zeros 42%"), 42)
+        XCTAssertEqual(
+            ZeroPassProgress.line(output: "Started erase on disk4\n", elapsedSeconds: 8, sizeBytes: 50_000_000, bytesPerSecond: 40_000_000),
+            "Zero pass: ~99% · 8s elapsed (estimate)"
+        )
+        let script = FormatRunner.scriptBody()
+        XCTAssertTrue(script.contains("@@PROGRESS"))
+        XCTAssertTrue(script.contains("emit_zero_progress"))
+        XCTAssertFalse(script.contains("Zero pass still running"))
+        XCTAssertTrue(script.contains("Finished erase on"))
+    }
+
     func testZeroPassRejectsCanceledOutputAndAcceptsFinishedOutput() {
         let canceled = "Proceed? (y/N) Forced zeroDisk canceled\n"
         let finished = """
@@ -1083,6 +1115,9 @@ final class WipeoutTests: XCTestCase {
         XCTAssertEqual(finished.status, 0, finished.log)
         XCTAssertTrue(finished.partitioned, finished.log)
         XCTAssertFalse(finished.log.contains("was canceled"), finished.log)
+        XCTAssertTrue(finished.log.contains("Zero pass:"), finished.log)
+        XCTAssertTrue(finished.log.contains("elapsed"), finished.log)
+        XCTAssertFalse(finished.log.contains("still running"), finished.log)
     }
 
     func testDeepWipeScriptRejectsEmptyOutputAndNonzeroExit() throws {
