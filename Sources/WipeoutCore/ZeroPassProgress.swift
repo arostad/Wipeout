@@ -5,12 +5,10 @@ import Foundation
 /// so a missing percent is estimated from elapsed time and disk size.
 enum ZeroPassProgress {
 
-    /// Conservative write speeds used only for the labeled estimate.
-    static let sdBytesPerSecond: Double = 15_000_000
-    static let usbBytesPerSecond: Double = 40_000_000
-
+    /// Slow end of the confirm-dialog range, so the in-place estimate does not
+    /// race ahead of a real SD write.
     static func bytesPerSecond(isSDCard: Bool) -> Double {
-        isSDCard ? sdBytesPerSecond : usbBytesPerSecond
+        isSDCard ? DeepWipeEstimate.sdRates.slowBytesPerSecond : DeepWipeEstimate.usbRates.slowBytesPerSecond
     }
 
     /// Seconds only under a minute (`8s`); otherwise `1m 12s`.
