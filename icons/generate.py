@@ -150,6 +150,9 @@ def write_composer_icon() -> None:
     extract_glyph_svg(SOURCE / "Wipeout-dark.svg", COMPOSER_ASSETS / "glyph-dark.svg", "#FE5000")
 
     # First layer is topmost. Glass stays off so the approved flat artwork is unchanged.
+    # Do not set a fixed image-name beside image-name-specializations: actool
+    # treats the fixed name as the image for every appearance and drops the
+    # dark and tinted variants.
     icon_json = """{
   "fill-specializations" : [
     {
@@ -176,7 +179,6 @@ def write_composer_icon() -> None:
         {
           "glass" : false,
           "hidden" : false,
-          "image-name" : "glyph-light.svg",
           "image-name-specializations" : [
             {
               "value" : "glyph-light.svg"
@@ -184,6 +186,10 @@ def write_composer_icon() -> None:
             {
               "appearance" : "dark",
               "value" : "glyph-dark.svg"
+            },
+            {
+              "appearance" : "tinted",
+              "value" : "glyph-light.svg"
             }
           ],
           "name" : "glyph"
@@ -191,7 +197,15 @@ def write_composer_icon() -> None:
         {
           "glass" : false,
           "hidden" : false,
-          "image-name" : "background-light.svg",
+          "hidden-specializations" : [
+            {
+              "value" : false
+            },
+            {
+              "appearance" : "tinted",
+              "value" : true
+            }
+          ],
           "image-name-specializations" : [
             {
               "value" : "background-light.svg"

@@ -24,7 +24,6 @@
         {
           "glass" : false,
           "hidden" : false,
-          "image-name" : "glyph-light.svg",
           "image-name-specializations" : [
             {
               "value" : "glyph-light.svg"
@@ -32,6 +31,10 @@
             {
               "appearance" : "dark",
               "value" : "glyph-dark.svg"
+            },
+            {
+              "appearance" : "tinted",
+              "value" : "glyph-light.svg"
             }
           ],
           "name" : "glyph"
@@ -39,7 +42,15 @@
         {
           "glass" : false,
           "hidden" : false,
-          "image-name" : "background-light.svg",
+          "hidden-specializations" : [
+            {
+              "value" : false
+            },
+            {
+              "appearance" : "tinted",
+              "value" : true
+            }
+          ],
           "image-name-specializations" : [
             {
               "value" : "background-light.svg"

@@ -104,7 +104,11 @@ jobs:
           Path("/tmp/wipeout-icon-extract/Assets.car.json").write_text(info)
           lowered = info.lower()
           assert "appicon" in lowered, info[:2000]
-          print("ok Assets.car mentions AppIcon")
+          # A fixed image-name makes actool drop the dark layer images, and the
+          # Dock then stays on the orange icon in Dark.
+          assert "glyph-dark" in lowered, "Assets.car is missing the dark USB glyph"
+          assert "background-dark" in lowered, "Assets.car is missing the dark background"
+          print("ok Assets.car mentions AppIcon and the dark layers")
           print(info[:1500])
           PY
           # Sample the extracted 1024 px fallback: the approved light icon is orange, not the generic gray tile.

@@ -36,4 +36,4 @@ python3 -m pip install pillow
 python3 icons/generate.py
 ```
 
-The GitHub Actions macOS build compiles `icons/AppIcon.icon` with Xcode 26 `actool` into `Assets.car`, and still builds `AppIcon.icns` from the light iconset as the fallback for older macOS.
+The GitHub Actions macOS build compiles `icons/AppIcon.icon` with Xcode 26 `actool` into `Assets.car`, and still builds `AppIcon.icns` from the light iconset as the fallback for older macOS. Layer images are chosen only through `image-name-specializations`, so the dark and tinted variants are compiled in.
