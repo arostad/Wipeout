@@ -67,8 +67,8 @@ cat > "${APP_DIR}/Contents/Info.plist" <<PLIST
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-    <key>CFBundleName</key><string>wipeout</string>
-    <key>CFBundleDisplayName</key><string>wipeout</string>
+    <key>CFBundleName</key><string>Wipeout</string>
+    <key>CFBundleDisplayName</key><string>Wipeout</string>
     <key>CFBundleExecutable</key><string>${BIN_NAME}</string>
     <key>CFBundleIdentifier</key><string>${BUNDLE_ID}</string>
     <key>CFBundlePackageType</key><string>APPL</string>
