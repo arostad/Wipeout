@@ -12,6 +12,7 @@ struct WipeoutApp: App {
             FileHandle.standardError.write(Data((message + "\n").utf8))
         }
         Wordmark.registerBundledFont()
+        AppIconPreference.migrateIfNeeded(defaults: .standard)
         // NSApp is still nil during App.init. The icon controller starts
         // once the first window appears.
     }
@@ -516,7 +517,7 @@ private struct AboutView: View {
 /// App preferences. The Dock icon choice lives here; About no longer hosts it.
 private struct SettingsView: View {
     @AppStorage(AppearancePreference.key) private var appearanceChoice = AppearancePreference.defaultChoice.rawValue
-    @AppStorage(AppIconPreference.key) private var appIconChoice = AppIconChoice.automatic.rawValue
+    @AppStorage(AppIconPreference.key) private var appIconChoice = AppIconChoice.auto.rawValue
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {

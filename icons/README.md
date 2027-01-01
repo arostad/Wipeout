@@ -26,7 +26,7 @@ Approved design: concept 4. Light is flat `#FE5000` on the top half, fading to `
 | `AppIcon.icon/` | Layered Icon Composer bundle for macOS 26+ |
 | `../icon/app.png` | README header icon, pre-masked, 1024 px |
 | `../icon/AppIcon.iconset/` | Classic iconset built from the light variant, pre-masked with transparency outside the squircle |
-| `../icon/runtime/` | In-app squircles, plus Apple-grid Dock/Finder override plates (`AppIcon-*-dock.png`: 1024 canvas, 824 body, 100 px margin, drop shadow) |
+| `../icon/runtime/` | In-app squircles, plus Apple-grid Dock plates for Light and Dark (`AppIcon-*-dock.png`: 1024 canvas, 824 body, 100 px margin, drop shadow) |
 
 ## Regenerate
 

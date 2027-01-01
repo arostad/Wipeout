@@ -18,51 +18,66 @@ final class AppIconPreferenceTests: XCTestCase {
         super.tearDown()
     }
 
-    func testFreshInstallDefaultsToAutomatic() {
+    func testFreshInstallDefaultsToAuto() {
         XCTAssertNil(defaults.object(forKey: AppIconPreference.key))
-        XCTAssertEqual(AppIconPreference.choice(from: defaults), .automatic)
+        XCTAssertEqual(AppIconPreference.choice(from: defaults), .auto)
     }
 
-    func testUnknownStoredValueFallsBackToAutomatic() {
+    func testUnknownStoredValueFallsBackToAuto() {
         defaults.set("sepia", forKey: AppIconPreference.key)
-        XCTAssertEqual(AppIconPreference.choice(from: defaults), .automatic)
+        XCTAssertEqual(AppIconPreference.choice(from: defaults), .auto)
+        XCTAssertEqual(defaults.string(forKey: AppIconPreference.key), "auto")
+    }
+
+    func testLegacySavedValuesMigrateToAutoLightAndDark() {
+        defaults.set("automatic", forKey: AppIconPreference.key)
+        XCTAssertEqual(AppIconPreference.choice(from: defaults), .auto)
+        XCTAssertEqual(defaults.string(forKey: AppIconPreference.key), "auto")
+
+        defaults.set("orange", forKey: AppIconPreference.key)
+        XCTAssertEqual(AppIconPreference.choice(from: defaults), .light)
+        XCTAssertEqual(defaults.string(forKey: AppIconPreference.key), "light")
+
+        defaults.set("black", forKey: AppIconPreference.key)
+        XCTAssertEqual(AppIconPreference.choice(from: defaults), .dark)
+        XCTAssertEqual(defaults.string(forKey: AppIconPreference.key), "dark")
     }
 
     func testSavedChoiceSurvivesRelaunch() {
-        AppIconPreference.save(.black, to: defaults)
-        XCTAssertEqual(AppIconPreference.choice(from: defaults), .black)
-        AppIconPreference.save(.orange, to: defaults)
-        XCTAssertEqual(AppIconPreference.choice(from: defaults), .orange)
-        AppIconPreference.save(.automatic, to: defaults)
-        XCTAssertEqual(AppIconPreference.choice(from: defaults), .automatic)
+        AppIconPreference.save(.dark, to: defaults)
+        XCTAssertEqual(AppIconPreference.choice(from: defaults), .dark)
+        AppIconPreference.save(.light, to: defaults)
+        XCTAssertEqual(AppIconPreference.choice(from: defaults), .light)
+        AppIconPreference.save(.auto, to: defaults)
+        XCTAssertEqual(AppIconPreference.choice(from: defaults), .auto)
     }
 
-    func testAutomaticFollowsSystemAppearance() {
+    func testAutoFollowsSystemAppearance() {
         XCTAssertEqual(
-            AppIconPreference.resolvedVariant(choice: .automatic, systemIsDark: false),
+            AppIconPreference.resolvedVariant(choice: .auto, systemIsDark: false),
             .light
         )
         XCTAssertEqual(
-            AppIconPreference.resolvedVariant(choice: .automatic, systemIsDark: true),
+            AppIconPreference.resolvedVariant(choice: .auto, systemIsDark: true),
             .dark
         )
     }
 
-    func testOrangeAndBlackIgnoreSystemAppearance() {
+    func testLightAndDarkIgnoreSystemAppearance() {
         XCTAssertEqual(
-            AppIconPreference.resolvedVariant(choice: .orange, systemIsDark: true),
+            AppIconPreference.resolvedVariant(choice: .light, systemIsDark: true),
             .light
         )
         XCTAssertEqual(
-            AppIconPreference.resolvedVariant(choice: .orange, systemIsDark: false),
+            AppIconPreference.resolvedVariant(choice: .light, systemIsDark: false),
             .light
         )
         XCTAssertEqual(
-            AppIconPreference.resolvedVariant(choice: .black, systemIsDark: false),
+            AppIconPreference.resolvedVariant(choice: .dark, systemIsDark: false),
             .dark
         )
         XCTAssertEqual(
-            AppIconPreference.resolvedVariant(choice: .black, systemIsDark: true),
+            AppIconPreference.resolvedVariant(choice: .dark, systemIsDark: true),
             .dark
         )
     }
@@ -71,49 +86,50 @@ final class AppIconPreferenceTests: XCTestCase {
         XCTAssertEqual(AppIconPreference.inAppVariant, .light)
     }
 
-    func testAutomaticUsesTheSystemDockIconOnlyWhenLayeredIconsExist() {
+    func testAutoUsesTheSystemDockIconOnlyWhenLayeredIconsExist() {
         XCTAssertTrue(
             AppIconPreference.usesSystemDockIcon(
-                choice: .automatic,
+                choice: .auto,
                 supportsLayeredIcon: true
             )
         )
         XCTAssertFalse(
             AppIconPreference.usesSystemDockIcon(
-                choice: .automatic,
+                choice: .auto,
                 supportsLayeredIcon: false
             )
         )
         XCTAssertFalse(
             AppIconPreference.usesSystemDockIcon(
-                choice: .orange,
+                choice: .light,
                 supportsLayeredIcon: true
             )
         )
         XCTAssertFalse(
             AppIconPreference.usesSystemDockIcon(
-                choice: .black,
+                choice: .dark,
                 supportsLayeredIcon: false
             )
         )
         XCTAssertTrue(
             AppIconPreference.usesSystemLayeredDockIcon(
-                choice: .automatic,
+                choice: .auto,
                 supportsLayeredIcon: true
             )
         )
         XCTAssertFalse(
             AppIconPreference.usesSystemLayeredDockIcon(
-                choice: .automatic,
+                choice: .auto,
                 supportsLayeredIcon: false
             )
         )
     }
 
     func testChoiceTitlesMatchTheSettingsPicker() {
-        XCTAssertEqual(AppIconChoice.automatic.title, "Automatic")
-        XCTAssertEqual(AppIconChoice.orange.title, "Orange")
-        XCTAssertEqual(AppIconChoice.black.title, "Black")
-        XCTAssertEqual(AppIconChoice.allCases.map(\.rawValue), ["automatic", "orange", "black"])
+        XCTAssertEqual(AppIconChoice.auto.title, "Auto")
+        XCTAssertEqual(AppIconChoice.light.title, "Light")
+        XCTAssertEqual(AppIconChoice.dark.title, "Dark")
+        XCTAssertEqual(AppIconChoice.allCases.map(\.rawValue), ["auto", "light", "dark"])
+        XCTAssertEqual(AppIconChoice.allCases.map(\.title), ["Auto", "Light", "Dark"])
     }
 }

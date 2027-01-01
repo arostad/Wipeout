@@ -22,7 +22,8 @@ final class SettingsWindowTests: XCTestCase {
             ui.contains("Notifications always use your system icon style."),
             "Settings must say notifications follow the system icon style"
         )
-        XCTAssertTrue(ui.contains("AppIconChoice.allCases"), "Settings must offer Automatic, Orange, and Black")
+        XCTAssertTrue(ui.contains("AppIconChoice.allCases"), "Settings must offer Auto, Light, and Dark")
+        XCTAssertTrue(ui.contains("AppIconPreference.migrateIfNeeded"), "Launch must migrate the saved App icon choice")
         XCTAssertTrue(
             ui.contains("@AppStorage(AppIconPreference.key)"),
             "App icon choice must keep the saved appIconChoice value"
@@ -73,7 +74,7 @@ final class SettingsWindowTests: XCTestCase {
         XCTAssertTrue(build.contains("VERSION=\"0.4.25\""), "This change ships as 0.4.25")
     }
 
-    func testAutomaticRestoresTheSystemDockIconAndOverridesUseTheAppleGrid() throws {
+    func testAutoRestoresTheSystemDockIconAndOverridesUseTheAppleGrid() throws {
         let ui = try uiSource()
         XCTAssertTrue(ui.contains("if AppIconPreference.usesSystemDockIcon(choice: choice, supportsLayeredIcon: layered)"))
         XCTAssertTrue(ui.contains("NSApp.applicationIconImage = nil"))

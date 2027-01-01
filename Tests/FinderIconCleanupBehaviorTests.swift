@@ -14,9 +14,9 @@ final class FinderIconCleanupBehaviorTests: XCTestCase {
         let defaults = UserDefaults(suiteName: suite)!
         defer { defaults.removePersistentDomain(forName: suite) }
 
-        AppIconPreference.save(.orange, to: defaults)
-        AppIconPreference.save(.black, to: defaults)
-        AppIconPreference.save(.automatic, to: defaults)
+        AppIconPreference.save(.light, to: defaults)
+        AppIconPreference.save(.dark, to: defaults)
+        AppIconPreference.save(.auto, to: defaults)
 
         let cleanup = LegacyFinderIconCleanup { _ in }
         XCTAssertEqual(cleanup.runOnce(bundlePath: bundle.path, defaults: defaults), .none)
