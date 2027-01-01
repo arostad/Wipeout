@@ -25,7 +25,7 @@ Approved design: concept 4. Light is flat `#FE5000` on the top half, fading to `
 | `social-preview.png` | GitHub social preview, 1280×640 |
 | `AppIcon.icon/` | Layered Icon Composer bundle for macOS 26+ |
 | `../icon/app.png` | README header icon, pre-masked, 1024 px |
-| `../icon/AppIcon.iconset/` | Classic iconset built from the light variant |
+| `../icon/AppIcon.iconset/` | Classic iconset built from the light variant, pre-masked with transparency outside the squircle |
 | `../icon/runtime/` | In-app and override PNGs copied into the app bundle |
 
 ## Regenerate

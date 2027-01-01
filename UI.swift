@@ -1153,10 +1153,26 @@ enum AppIconImages {
     }
 }
 
+/// Writes the Finder custom icon through NSWorkspace and returns its Bool result.
+private final class WorkspaceFinderIconWriter: FinderIconWriting {
+    func setCustomIcon(_ variant: AppIconVariant?, bundlePath: String) -> Bool {
+        if let variant {
+            guard let image = AppIconImages.squircle(for: variant) else { return false }
+            return NSWorkspace.shared.setIcon(image, forFile: bundlePath, options: [])
+        }
+        return NSWorkspace.shared.setIcon(nil, forFile: bundlePath, options: [])
+    }
+}
+
 /// Applies the About "App icon" choice to the Dock and, when forced, Finder.
 final class AppIconController {
     static let shared = AppIconController()
 
+    private let finderWriter = WorkspaceFinderIconWriter()
+    private lazy var finderApplier = FinderIconApplier(writer: finderWriter) { message in
+        NSLog("%@", message)
+        FileHandle.standardError.write(Data((message + "\n").utf8))
+    }
     private var appearanceObserver: NSKeyValueObservation?
     private var started = false
 
@@ -1196,18 +1212,10 @@ final class AppIconController {
             NSApp.applicationIconImage = image
         }
 
-        applyFinderIcon(choice: choice, variant: variant)
-    }
-
-    private func applyFinderIcon(choice: AppIconChoice, variant: AppIconVariant) {
+        // Dock first, so a Finder write that cannot happen still leaves the
+        // running app on the chosen icon.
         let bundle = AppBundleRename.resolvedRunningBundleURL()
-        guard bundle.pathExtension.lowercased() == "app" else { return }
-        if AppIconPreference.appliesFinderOverride(choice) {
-            guard let image = AppIconImages.squircle(for: variant) else { return }
-            NSWorkspace.shared.setIcon(image, forFile: bundle.path, options: [])
-        } else {
-            NSWorkspace.shared.setIcon(nil, forFile: bundle.path, options: [])
-        }
+        finderApplier.apply(choice: choice, variant: variant, bundlePath: bundle.path)
     }
 }
 

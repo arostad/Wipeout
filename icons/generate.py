@@ -322,7 +322,9 @@ def main() -> None:
 
     for filename, size in ICONSET_SLOTS:
         frame = render_svg(svg_for("light", size), size)
-        save_png(frame.convert("RGB"), ICONSET / filename)
+        # Older macOS draws the classic .icns itself, so each frame keeps
+        # transparent pixels outside the squircle.
+        save_png(apply_squircle(frame), ICONSET / filename)
 
     # Runtime images: full-bleed for the system mask, squircle for in-app / overrides.
     runtime = REPO / "icon" / "runtime"

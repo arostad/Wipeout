@@ -134,7 +134,14 @@ jobs:
                   elif ctype == b"IEND":
                       break
               rows = zlib.decompress(raw)
-              bpp = 4 if color == 6 else 3
+              if color == 6:
+                  bpp = 4
+              elif color == 4:
+                  bpp = 2
+              elif color == 2:
+                  bpp = 3
+              else:
+                  raise SystemExit(f"unsupported PNG color type {color}")
               stride = width * bpp
               pixels = []
               i = 0
@@ -181,6 +188,106 @@ jobs:
           print(f"center pixel rgb=({r},{g},{b})")
           assert r > 180 and g < 120 and b < 80, (r, g, b)
           print("ok extracted fallback icon is the orange Wipeout artwork")
+          PY
+          # Classic .icns frames must keep an alpha channel and transparent corners.
+          python3 - <<'PY'
+          import struct, zlib
+          from pathlib import Path
+
+          def png_alpha(data):
+              assert data[:8] == b"\x89PNG\r\n\x1a\n"
+              pos = 8
+              width = height = color = None
+              raw = b""
+              while pos < len(data):
+                  length = struct.unpack(">I", data[pos:pos+4])[0]
+                  ctype = data[pos+4:pos+8]
+                  chunk = data[pos+8:pos+8+length]
+                  pos += 12 + length
+                  if ctype == b"IHDR":
+                      width, height, bit, color, *_ = struct.unpack(">IIBBBBB", chunk)
+                  elif ctype == b"IDAT":
+                      raw += chunk
+                  elif ctype == b"IEND":
+                      break
+              assert color in (4, 6), f"PNG color type {color} has no alpha"
+              bpp = 2 if color == 4 else 4
+              rows = zlib.decompress(raw)
+              stride = width * bpp
+              i = 0
+              prev = bytearray(stride)
+              decoded = []
+              for _ in range(height):
+                  filt = rows[i]
+                  i += 1
+                  row = bytearray(rows[i:i+stride])
+                  i += stride
+                  if filt == 1:
+                      for x in range(stride):
+                          left = row[x-bpp] if x >= bpp else 0
+                          row[x] = (row[x] + left) & 255
+                  elif filt == 2:
+                      for x in range(stride):
+                          row[x] = (row[x] + prev[x]) & 255
+                  elif filt == 3:
+                      for x in range(stride):
+                          left = row[x-bpp] if x >= bpp else 0
+                          row[x] = (row[x] + ((left + prev[x]) // 2)) & 255
+                  elif filt == 4:
+                      def paeth(a, b, c):
+                          p = a + b - c
+                          pa, pb, pc = abs(p-a), abs(p-b), abs(p-c)
+                          if pa <= pb and pa <= pc:
+                              return a
+                          if pb <= pc:
+                              return b
+                          return c
+                      for x in range(stride):
+                          a = row[x-bpp] if x >= bpp else 0
+                          b = prev[x]
+                          c = prev[x-bpp] if x >= bpp else 0
+                          row[x] = (row[x] + paeth(a, b, c)) & 255
+                  elif filt != 0:
+                      raise SystemExit(f"unsupported PNG filter {filt}")
+                  decoded.append(row)
+                  prev = row
+              corners = [
+                  decoded[0][bpp-1],
+                  decoded[0][(width-1)*bpp + bpp-1],
+                  decoded[-1][bpp-1],
+                  decoded[-1][(width-1)*bpp + bpp-1],
+              ]
+              assert all(alpha == 0 for alpha in corners), corners
+              return width, height
+
+          icns = Path("build/Wipeout.app/Contents/Resources/AppIcon.icns").read_bytes()
+          assert icns[:4] == b"icns"
+          pos = 8
+          frames = 0
+          while pos + 8 <= len(icns):
+              tag = icns[pos:pos+4]
+              size = struct.unpack(">I", icns[pos+4:pos+8])[0]
+              payload = icns[pos+8:pos+size]
+              pos += size
+              if tag in (b"TOC ", b"icnV", b"info"):
+                  continue
+              if payload[:8] == b"\x89PNG\r\n\x1a\n":
+                  png_alpha(payload)
+                  frames += 1
+              elif payload[:4] == b"ARGB":
+                  # Packed ARGB frames carry an alpha plane.
+                  frames += 1
+              else:
+                  raise SystemExit(f"icns frame {tag!r} is neither PNG nor ARGB")
+          assert frames >= 10, frames
+          print(f"ok built AppIcon.icns has alpha on {frames} frames")
+
+          iconset = Path("/tmp/wipeout-icon-extract/AppIcon.iconset")
+          extracted = sorted(iconset.glob("*.png"))
+          assert extracted, iconset
+          for path in extracted:
+              png_alpha(path.read_bytes())
+          print(f"ok extracted iconset frames have transparent corners ({len(extracted)})")
           PY
 
       - name: Investigate Finder custom icon vs signature and updater
