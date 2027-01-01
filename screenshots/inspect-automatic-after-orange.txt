@@ -1,0 +1,6 @@
+===== INSPECT 0425-final =====
+Icon\r False
+listdir ["'Contents'"]
+FinderInfo none
+custom_icon_flag False
+appIconChoice automatic

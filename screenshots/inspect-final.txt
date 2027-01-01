@@ -1,0 +1,9 @@
+===== INSPECT 0425-final-automatic =====
+Icon\r False
+listdir ["'Contents'"]
+FinderInfo none
+custom_icon_flag False
+appIconChoice automatic
+
+applicationIconImage dump:
+<NSImage 0x83deca9e0 Size={128, 128} RepProvider=<NSImageArrayRepProvider: 0x83c552280, reps:(
