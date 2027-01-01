@@ -167,57 +167,6 @@ enum AppBundleRename {
         return .renamed(onDisk)
     }
 
-    /// Recover or remove `.Wipeout-rename-*.app` leftovers from the old
-    /// two-step rename. Restore to Wipeout.app when no app is present;
-    /// otherwise delete the leftover only when it is clearly ours.
-    static func sweepRenameLeftovers(
-        beside bundleURL: URL,
-        fileManager: FileManager = .default,
-        log: (String) -> Void = { _ in }
-    ) {
-        let parent = bundleURL.standardizedFileURL.deletingLastPathComponent()
-        guard let names = try? fileManager.contentsOfDirectory(atPath: parent.path) else {
-            return
-        }
-        let leftovers = names.filter { name in
-            name.hasPrefix(".Wipeout-rename-") && name.hasSuffix(".app")
-        }
-        guard !leftovers.isEmpty else { return }
-
-        let destination = parent.appendingPathComponent(canonicalFolderName, isDirectory: true)
-
-        for name in leftovers {
-            let leftover = parent.appendingPathComponent(name, isDirectory: true)
-            guard isOurRenameLeftover(leftover, fileManager: fileManager) else {
-                continue
-            }
-            let currentNames = (try? fileManager.contentsOfDirectory(atPath: parent.path)) ?? []
-            let appPresent = currentNames.contains { $0.lowercased() == legacyFolderName }
-            if !appPresent {
-                if distinctItemExists(at: destination, besides: leftover) {
-                    continue
-                }
-                let restored = leftover.path.withCString { oldPath in
-                    destination.path.withCString { newPath in
-                        Darwin.rename(oldPath, newPath)
-                    }
-                }
-                if restored == 0 {
-                    log("Restored \(canonicalFolderName) from \(name).")
-                } else {
-                    log("Wipeout rename leftover restore failed: \(String(cString: strerror(errno))).")
-                }
-            } else {
-                do {
-                    try fileManager.removeItem(at: leftover)
-                    log("Removed leftover \(name).")
-                } catch {
-                    log("Wipeout rename leftover cleanup failed: \(error.localizedDescription).")
-                }
-            }
-        }
-    }
-
     /// Destination for a 0.4.22+ update install. Prefer Wipeout.app unless a
     /// separate Wipeout.app already sits beside a lowercase running bundle.
     static func installDestination(forRunningBundle target: URL) -> URL {
@@ -257,12 +206,6 @@ enum AppBundleRename {
             return parent.appendingPathComponent(match, isDirectory: true)
         }
         return recorded
-    }
-
-    private static func isOurRenameLeftover(_ url: URL, fileManager: FileManager) -> Bool {
-        guard isDirectory(url, fileManager: fileManager) else { return false }
-        let executable = url.appendingPathComponent("Contents/MacOS/wipeout")
-        return fileManager.fileExists(atPath: executable.path)
     }
 
     private static func isDirectory(_ url: URL, fileManager: FileManager) -> Bool {
