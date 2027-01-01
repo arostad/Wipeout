@@ -36,7 +36,7 @@ enum BuildInfo {
 }
 VERSRC
 
-SOURCES=(Sources/WipeoutCore/Disk.swift Sources/WipeoutCore/FormatRunner.swift Sources/WipeoutCore/UpdatePing.swift UpdateChecker.swift UI.swift Version.swift)
+SOURCES=(Sources/WipeoutCore/Disk.swift Sources/WipeoutCore/FormatRunner.swift Sources/WipeoutCore/UpdatePing.swift Sources/WipeoutCore/AppBundleRename.swift UpdateChecker.swift UI.swift Version.swift)
 for f in "${SOURCES[@]}"; do
   [ -f "$f" ] || { echo "missing source: $f"; exit 1; }
 done
