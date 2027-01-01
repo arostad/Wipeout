@@ -1,3 +1,4 @@
+import Darwin
 import XCTest
 @testable import WipeoutCore
 
@@ -77,6 +78,61 @@ final class AppBundleRenameTests: XCTestCase {
         let outcome = AppBundleRename.renameLowercaseBundleIfNeeded(at: bundle)
         XCTAssertEqual(outcome, .unchanged)
         XCTAssertTrue(FileManager.default.fileExists(atPath: bundle.path))
+    }
+
+    func testTranslocatedBundleIsLeftAlone() throws {
+        let translocated = tempRoot
+            .appendingPathComponent("AppTranslocation", isDirectory: true)
+            .appendingPathComponent("session", isDirectory: true)
+        try FileManager.default.createDirectory(at: translocated, withIntermediateDirectories: true)
+        let lowercase = try makeBundle(named: "wipeout.app", in: translocated)
+        var logs: [String] = []
+        let outcome = AppBundleRename.renameLowercaseBundleIfNeeded(at: lowercase) { logs.append($0) }
+        guard case .skipped = outcome else {
+            return XCTFail("expected skip for a translocated app, got \(outcome)")
+        }
+        XCTAssertFalse(logs.isEmpty)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: lowercase.path))
+        XCTAssertEqual(
+            try FileManager.default.contentsOfDirectory(atPath: translocated.path)
+                .filter { $0.lowercased() == "wipeout.app" },
+            ["wipeout.app"]
+        )
+    }
+
+    func testQuarantinedBundleIsLeftAlone() throws {
+        let apps = tempRoot.appendingPathComponent("Quarantine", isDirectory: true)
+        try FileManager.default.createDirectory(at: apps, withIntermediateDirectories: true)
+        let lowercase = try makeBundle(named: "wipeout.app", in: apps)
+        try setQuarantine(on: lowercase)
+        var logs: [String] = []
+        let outcome = AppBundleRename.renameLowercaseBundleIfNeeded(at: lowercase) { logs.append($0) }
+        guard case .skipped = outcome else {
+            return XCTFail("expected skip for a quarantined app, got \(outcome)")
+        }
+        XCTAssertFalse(logs.isEmpty)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: lowercase.appendingPathComponent("Contents/MacOS/wipeout").path))
+        XCTAssertEqual(
+            try FileManager.default.contentsOfDirectory(atPath: apps.path)
+                .filter { $0.lowercased() == "wipeout.app" },
+            ["wipeout.app"]
+        )
+    }
+
+    func testReadOnlyDiskImageLeavesTheOriginalBundle() throws {
+        guard let volume = attachReadOnlyDiskImage() else {
+            throw XCTSkip("Could not attach a read-only disk image for this test.")
+        }
+        defer { detachVolume(volume) }
+        let lowercase = volume.appendingPathComponent("wipeout.app", isDirectory: true)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: lowercase.path))
+        var logs: [String] = []
+        let outcome = AppBundleRename.renameLowercaseBundleIfNeeded(at: lowercase) { logs.append($0) }
+        guard case .skipped = outcome else {
+            return XCTFail("expected skip on a read-only disk image, got \(outcome)")
+        }
+        XCTAssertFalse(logs.isEmpty)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: lowercase.appendingPathComponent("Contents/MacOS/wipeout").path))
     }
 
     func testRenameFailureLeavesTheOriginalBundle() throws {
@@ -169,6 +225,45 @@ final class AppBundleRenameTests: XCTestCase {
             try? FileManager.default.removeItem(at: probeOther)
         }
         return !FileManager.default.fileExists(atPath: probeOther.path)
+    }
+
+    private func setQuarantine(on url: URL) throws {
+        let value = "0081;00000000;Wipeout;"
+        let result = url.path.withCString { path in
+            "com.apple.quarantine".withCString { name in
+                value.withCString { bytes in
+                    setxattr(path, name, bytes, strlen(bytes), 0, 0)
+                }
+            }
+        }
+        guard result == 0 else {
+            throw NSError(
+                domain: "AppBundleRenameTests",
+                code: Int(errno),
+                userInfo: [NSLocalizedDescriptionKey: "Could not set the quarantine attribute."]
+            )
+        }
+    }
+
+    private func attachReadOnlyDiskImage() -> URL? {
+        let staging = tempRoot.appendingPathComponent("dmg-src", isDirectory: true)
+        let image = tempRoot.appendingPathComponent("readonly.dmg")
+        let mount = tempRoot.appendingPathComponent("ro-mount", isDirectory: true)
+        do {
+            try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: true)
+            _ = try makeBundle(named: "wipeout.app", in: staging)
+            try FileManager.default.createDirectory(at: mount, withIntermediateDirectories: true)
+            try run("/usr/bin/hdiutil", [
+                "create", "-srcfolder", staging.path, "-fs", "APFS",
+                "-volname", "WipeoutRO", "-ov", "-format", "UDRO", image.path,
+            ])
+            try run("/usr/bin/hdiutil", [
+                "attach", image.path, "-mountpoint", mount.path, "-nobrowse", "-readonly",
+            ])
+            return mount
+        } catch {
+            return nil
+        }
     }
 
     private func attachCaseSensitiveVolume() -> URL? {

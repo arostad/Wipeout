@@ -72,6 +72,30 @@ enum AppBundleRename {
             && isDirectory.boolValue
     }
 
+    /// Folder name as stored on disk. Case-insensitive volumes can open
+    /// `wipeout.app` even when the directory entry is already `Wipeout.app`.
+    static func onDiskBundleURL(_ bundleURL: URL, fileManager: FileManager = .default) -> URL {
+        let bundle = bundleURL.standardizedFileURL
+        let parent = bundle.deletingLastPathComponent()
+        guard let names = try? fileManager.contentsOfDirectory(atPath: parent.path) else {
+            return bundle
+        }
+        var bundleStat = stat()
+        guard bundle.path.withCString({ stat($0, &bundleStat) }) == 0 else {
+            return bundle
+        }
+        for name in names where name.lowercased() == legacyFolderName {
+            let candidate = parent.appendingPathComponent(name, isDirectory: true)
+            var candidateStat = stat()
+            if candidate.path.withCString({ stat($0, &candidateStat) }) == 0,
+               candidateStat.st_dev == bundleStat.st_dev,
+               candidateStat.st_ino == bundleStat.st_ino {
+                return candidate
+            }
+        }
+        return bundle
+    }
+
     /// If `bundleURL` is the lowercase `wipeout.app` folder, rename it to
     /// `Wipeout.app`. Failures stay silent to the user: the caller logs and
     /// keeps running from the original bundle.
@@ -81,7 +105,7 @@ enum AppBundleRename {
         fileManager: FileManager = .default,
         log: (String) -> Void = { _ in }
     ) -> Outcome {
-        let bundle = bundleURL.standardizedFileURL
+        let bundle = onDiskBundleURL(bundleURL, fileManager: fileManager)
         guard bundle.lastPathComponent == legacyFolderName else {
             return .unchanged
         }
@@ -91,7 +115,12 @@ enum AppBundleRename {
             return .failed(message)
         }
         if isTranslocated(bundle) {
-            let message = "Wipeout rename skipped: the app is translocated or quarantined at \(bundle.path)."
+            let message = "Wipeout rename skipped: the app is translocated at \(bundle.path)."
+            log(message)
+            return .skipped(message)
+        }
+        if isQuarantined(bundle) {
+            let message = "Wipeout rename skipped: the app is quarantined at \(bundle.path)."
             log(message)
             return .skipped(message)
         }
@@ -199,6 +228,14 @@ enum AppBundleRename {
 
     private static func isTranslocated(_ url: URL) -> Bool {
         url.path.contains("/AppTranslocation/")
+    }
+
+    private static func isQuarantined(_ url: URL) -> Bool {
+        url.path.withCString { path in
+            "com.apple.quarantine".withCString { name in
+                getxattr(path, name, nil, 0, 0, 0) >= 0
+            }
+        }
     }
 
     private static func volumeIsReadOnly(_ url: URL) -> Bool {
