@@ -1,6 +1,6 @@
 #!/bin/bash
-# Builds wipeout.app from the .swift files next to this script.
-#   ./build.sh                 -> ./build/wipeout.app  (Apple Silicon)
+# Builds Wipeout.app from the .swift files next to this script.
+#   ./build.sh                 -> ./build/Wipeout.app  (Apple Silicon)
 #   INSTALL=1 ./build.sh       -> also copies the bundle to ~/Applications
 set -euo pipefail
 
@@ -13,7 +13,7 @@ VERSION="0.4.22"     # <-- BUMP THIS each change
 # ==============================================================
 
 BIN_NAME="wipeout"
-APP_NAME="wipeout.app"
+APP_NAME="Wipeout.app"
 BUNDLE_ID="co.dataspike.wipeout"
 MIN_MACOS="13.0"
 AUTHOR="Andy Rostad"
@@ -130,7 +130,7 @@ if [ "${INSTALL:-0}" = "1" ]; then
   mkdir -p "${HOME}/Applications"
   dest="${HOME}/Applications/${APP_NAME}"
   # On case-insensitive APFS, Wipeout.app and wipeout.app are the same path.
-  # Move any existing case-variant aside first, then copy the new lowercase name.
+  # Move any existing case-variant aside first, then copy the capitalised name.
   if [ -e "$dest" ]; then
     staging="${HOME}/Applications/.wipeout-install-$$"
     mv "$dest" "$staging"
