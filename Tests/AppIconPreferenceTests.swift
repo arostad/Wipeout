@@ -77,32 +77,41 @@ final class AppIconPreferenceTests: XCTestCase {
         XCTAssertTrue(AppIconPreference.appliesFinderOverride(.black))
     }
 
-    func testAutomaticAlwaysUsesTheSystemDockIcon() {
-        XCTAssertTrue(AppIconPreference.usesSystemDockIcon(choice: .automatic))
-        XCTAssertFalse(AppIconPreference.usesSystemDockIcon(choice: .orange))
-        XCTAssertFalse(AppIconPreference.usesSystemDockIcon(choice: .black))
+    func testAutomaticUsesTheSystemDockIconOnlyWhenLayeredIconsExist() {
         XCTAssertTrue(
-            AppIconPreference.usesSystemLayeredDockIcon(
+            AppIconPreference.usesSystemDockIcon(
                 choice: .automatic,
                 supportsLayeredIcon: true
             )
         )
-        XCTAssertTrue(
-            AppIconPreference.usesSystemLayeredDockIcon(
+        XCTAssertFalse(
+            AppIconPreference.usesSystemDockIcon(
                 choice: .automatic,
                 supportsLayeredIcon: false
             )
         )
         XCTAssertFalse(
-            AppIconPreference.usesSystemLayeredDockIcon(
+            AppIconPreference.usesSystemDockIcon(
                 choice: .orange,
                 supportsLayeredIcon: true
             )
         )
         XCTAssertFalse(
-            AppIconPreference.usesSystemLayeredDockIcon(
+            AppIconPreference.usesSystemDockIcon(
                 choice: .black,
+                supportsLayeredIcon: false
+            )
+        )
+        XCTAssertTrue(
+            AppIconPreference.usesSystemLayeredDockIcon(
+                choice: .automatic,
                 supportsLayeredIcon: true
+            )
+        )
+        XCTAssertFalse(
+            AppIconPreference.usesSystemLayeredDockIcon(
+                choice: .automatic,
+                supportsLayeredIcon: false
             )
         )
     }

@@ -57,18 +57,25 @@ enum AppIconPreference {
         choice != .automatic
     }
 
-    /// Automatic never installs a Dock bitmap. The system draws the bundle
-    /// icon, including the macOS 26 layered appearances.
-    static func usesSystemDockIcon(choice: AppIconChoice) -> Bool {
-        choice == .automatic
+    /// On macOS 26+, Automatic leaves the Dock on the layered bundle icon.
+    /// Older macOS has no layered icon, so Automatic swaps the Dock tile itself.
+    static func usesSystemDockIcon(
+        choice: AppIconChoice,
+        supportsLayeredIcon: Bool
+    ) -> Bool {
+        choice == .automatic && supportsLayeredIcon
     }
 
-    /// Kept for older tests. Automatic always uses the system Dock icon.
+    /// Kept for older tests.
     static func usesSystemLayeredDockIcon(
         choice: AppIconChoice,
         supportsLayeredIcon: Bool
     ) -> Bool {
-        _ = supportsLayeredIcon
-        return usesSystemDockIcon(choice: choice)
+        usesSystemDockIcon(choice: choice, supportsLayeredIcon: supportsLayeredIcon)
+    }
+
+    /// System light/dark, independent of the app's own Appearance override.
+    static func systemAppearanceIsDark(defaults: UserDefaults = .standard) -> Bool {
+        defaults.string(forKey: "AppleInterfaceStyle") == "Dark"
     }
 }

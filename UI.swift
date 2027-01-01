@@ -18,9 +18,11 @@ struct WipeoutApp: App {
 
     var body: some Scene {
         WindowGroup("Wipeout Drive Formatter") {
-            ContentView()
-                .environmentObject(updateInstall)
-                .frame(minWidth: MainWindowMetrics.minWidth, minHeight: MainWindowMetrics.minHeight)
+            ThemedRoot {
+                ContentView()
+                    .environmentObject(updateInstall)
+                    .frame(minWidth: MainWindowMetrics.minWidth, minHeight: MainWindowMetrics.minHeight)
+            }
         }
         .defaultSize(width: MainWindowMetrics.minWidth, height: MainWindowMetrics.minHeight)
         .windowResizability(.contentMinSize)
@@ -28,17 +30,69 @@ struct WipeoutApp: App {
         .commands { AboutCommands() }
 
         Window("About Wipeout", id: "about") {
-            AboutView()
-                .environmentObject(updateInstall)
+            ThemedRoot {
+                AboutView()
+                    .environmentObject(updateInstall)
+            }
         }
         .windowResizability(.contentSize)
         .defaultPosition(.center)
 
         Settings {
-            SettingsView()
+            ThemedRoot {
+                SettingsView()
+            }
         }
         .windowResizability(.contentSize)
-        .defaultSize(width: 380, height: 120)
+        .defaultSize(width: 380, height: 160)
+    }
+}
+
+/// Applies the saved Appearance choice to every Wipeout window immediately.
+private struct ThemedRoot<Content: View>: View {
+    @AppStorage(AppearancePreference.key) private var appearanceChoice = AppearancePreference.defaultChoice.rawValue
+    private let content: () -> Content
+
+    init(@ViewBuilder content: @escaping () -> Content) {
+        self.content = content
+    }
+
+    var body: some View {
+        content()
+            .preferredColorScheme(AppearancePreference.choice(fromRaw: appearanceChoice).colorScheme)
+            .onAppear {
+                AppearanceController.shared.applyCurrent()
+            }
+            .onChange(of: appearanceChoice) { _ in
+                AppearanceController.shared.applyCurrent()
+            }
+    }
+}
+
+private extension AppearanceChoice {
+    var colorScheme: ColorScheme? {
+        switch self {
+        case .dark: return .dark
+        case .light: return .light
+        case .auto: return nil
+        }
+    }
+}
+
+/// Sets NSApp.appearance so AppKit chrome follows Dark, Light, or Auto.
+final class AppearanceController {
+    static let shared = AppearanceController()
+
+    func applyCurrent() {
+        guard NSApp != nil else { return }
+        switch AppearancePreference.choice(from: .standard) {
+        case .dark:
+            NSApp.appearance = NSAppearance(named: .darkAqua)
+        case .light:
+            NSApp.appearance = NSAppearance(named: .aqua)
+        case .auto:
+            NSApp.appearance = nil
+        }
     }
 }
 
@@ -461,10 +515,24 @@ private struct AboutView: View {
 
 /// App preferences. The Dock icon choice lives here; About no longer hosts it.
 private struct SettingsView: View {
+    @AppStorage(AppearancePreference.key) private var appearanceChoice = AppearancePreference.defaultChoice.rawValue
     @AppStorage(AppIconPreference.key) private var appIconChoice = AppIconChoice.automatic.rawValue
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
+            HStack(alignment: .firstTextBaseline, spacing: 10) {
+                Text("Appearance")
+                Picker("", selection: $appearanceChoice) {
+                    ForEach(AppearanceChoice.allCases) { choice in
+                        Text(choice.title).tag(choice.rawValue)
+                    }
+                }
+                .labelsHidden()
+                .fixedSize()
+                .onChange(of: appearanceChoice) { _ in
+                    AppearanceController.shared.applyCurrent()
+                }
+            }
             HStack(alignment: .firstTextBaseline, spacing: 10) {
                 Text("App icon")
                 Picker("", selection: $appIconChoice) {
@@ -486,6 +554,7 @@ private struct SettingsView: View {
         .padding(20)
         .fixedSize()
         .onAppear {
+            AppearanceController.shared.applyCurrent()
             AppIconController.shared.start()
         }
     }
@@ -855,6 +924,7 @@ struct ContentView: View {
             rescan()
             checkForUpdatesOnce()
             MainWindowMetrics.raiseSavedFrameIfNeeded()
+            AppearanceController.shared.applyCurrent()
             AppIconController.shared.start()
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
                 labelFocused = false
@@ -1255,22 +1325,13 @@ enum AppIconImages {
     }
 }
 
-/// Writes the Finder custom icon through NSWorkspace and returns its Bool result.
-private final class WorkspaceFinderIconWriter: FinderIconWriting {
-    func setCustomIcon(_ variant: AppIconVariant?, bundlePath: String) -> Bool {
-        if let variant {
-            guard let image = AppIconImages.dock(for: variant) else { return false }
-            return NSWorkspace.shared.setIcon(image, forFile: bundlePath, options: [])
-        }
-        return NSWorkspace.shared.setIcon(nil, forFile: bundlePath, options: [])
-    }
-}
-
 /// Applies the Settings "App icon" choice to the Dock and, when forced, Finder.
 final class AppIconController {
     static let shared = AppIconController()
 
-    private let finderWriter = WorkspaceFinderIconWriter()
+    private let finderWriter = WorkspaceFinderIconWriter { variant in
+        AppIconImages.dock(for: variant)
+    }
     private lazy var finderApplier = FinderIconApplier(writer: finderWriter) { message in
         NSLog("%@", message)
         FileHandle.standardError.write(Data((message + "\n").utf8))
@@ -1304,10 +1365,11 @@ final class AppIconController {
     func applyCurrentChoice() {
         guard NSApp != nil else { return }
         let choice = AppIconPreference.choice(from: .standard)
-        let systemIsDark = NSApp.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        let systemIsDark = AppIconPreference.systemAppearanceIsDark()
         let variant = AppIconPreference.resolvedVariant(choice: choice, systemIsDark: systemIsDark)
+        let layered = ProcessInfo.processInfo.operatingSystemVersion.majorVersion >= 26
 
-        if AppIconPreference.usesSystemDockIcon(choice: choice) {
+        if AppIconPreference.usesSystemDockIcon(choice: choice, supportsLayeredIcon: layered) {
             NSApp.applicationIconImage = nil
         } else if let image = AppIconImages.dock(for: variant) {
             NSApp.applicationIconImage = image

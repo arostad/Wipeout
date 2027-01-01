@@ -1,3 +1,4 @@
+import AppKit
 import Darwin
 import Foundation
 
@@ -41,10 +42,25 @@ enum FinderIconPolicy {
         if AppIconPreference.appliesFinderOverride(choice) {
             return .apply(variant)
         }
-        // Automatic always restores the bundle icon. A leftover Icon\r or
-        // FinderInfo flag from Orange / Black must not survive, even if
-        // detection missed it on a previous launch.
-        return .clear
+        // Automatic restores the bundle icon only when a custom icon is present.
+        return state.hasCustomIcon ? .clear : .none
+    }
+}
+
+/// Real Finder custom-icon write through NSWorkspace.
+final class WorkspaceFinderIconWriter: FinderIconWriting {
+    private let imageForVariant: (AppIconVariant) -> NSImage?
+
+    init(imageForVariant: @escaping (AppIconVariant) -> NSImage?) {
+        self.imageForVariant = imageForVariant
+    }
+
+    func setCustomIcon(_ variant: AppIconVariant?, bundlePath: String) -> Bool {
+        if let variant {
+            guard let image = imageForVariant(variant) else { return false }
+            return NSWorkspace.shared.setIcon(image, forFile: bundlePath, options: [])
+        }
+        return NSWorkspace.shared.setIcon(nil, forFile: bundlePath, options: [])
     }
 }
 

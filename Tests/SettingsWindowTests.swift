@@ -15,6 +15,8 @@ final class SettingsWindowTests: XCTestCase {
         let ui = try uiSource()
         XCTAssertTrue(ui.contains("Settings {\n            SettingsView()"), "Wipeout must use the SwiftUI Settings scene")
         XCTAssertTrue(ui.contains("private struct SettingsView: View"), "Settings window view is missing")
+        XCTAssertTrue(ui.contains("Text(\"Appearance\")"), "Settings must offer the Appearance picker")
+        XCTAssertTrue(ui.contains("AppearanceChoice.allCases"), "Appearance must list Dark, Light, and Auto")
         XCTAssertTrue(ui.contains("Text(\"App icon\")"), "Settings must keep the App icon choice")
         XCTAssertTrue(
             ui.contains("Notifications always use your system icon style."),
@@ -73,8 +75,9 @@ final class SettingsWindowTests: XCTestCase {
 
     func testAutomaticRestoresTheSystemDockIconAndOverridesUseTheAppleGrid() throws {
         let ui = try uiSource()
-        XCTAssertTrue(ui.contains("if AppIconPreference.usesSystemDockIcon(choice: choice)"))
+        XCTAssertTrue(ui.contains("if AppIconPreference.usesSystemDockIcon(choice: choice, supportsLayeredIcon: layered)"))
         XCTAssertTrue(ui.contains("NSApp.applicationIconImage = nil"))
+        XCTAssertTrue(ui.contains("AppIconPreference.systemAppearanceIsDark()"))
         XCTAssertTrue(ui.contains("AppIconImages.dock(for: variant)"))
         XCTAssertTrue(ui.contains("AppIcon-light-dock"))
         XCTAssertTrue(ui.contains("AppIcon-dark-dock"))

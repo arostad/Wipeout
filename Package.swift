@@ -12,6 +12,7 @@ let package = Package(
                 .linkedFramework("DiskArbitration"),
                 .linkedFramework("IOKit"),
                 .linkedFramework("UserNotifications"),
+                .linkedFramework("AppKit"),
             ]
         ),
         .testTarget(
