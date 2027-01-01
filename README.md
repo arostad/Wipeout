@@ -24,9 +24,9 @@ App created by [Andy Rostad](https://github.com/arostad).  Released under the [M
 
 [**Download Wipeout.zip**](https://github.com/arostad/Wipeout/releases/download/latest/wipeout.app.zip)
 
-Apple Silicon only. GitHub Actions rebuilds this download on every push to `main`. Unzip to get `wipeout.app`.
+Apple Silicon only. GitHub Actions rebuilds this download on every push to `main`. Unzip to get `Wipeout.app`.
 
-Wipeout is not signed or notarized by Apple. To open it the first time, Control-click `wipeout.app`, choose Open, then Open again. You can also open System Settings > Privacy & Security and click Open Anyway.
+Wipeout is not signed or notarized by Apple. To open it the first time, Control-click `Wipeout.app`, choose Open, then Open again. You can also open System Settings > Privacy & Security and click Open Anyway.
 
 > Wipeout destroys the selected disk. The Mac's boot disk is blocked.
 
