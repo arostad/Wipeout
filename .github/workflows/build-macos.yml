@@ -20,6 +20,19 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
+      - name: Check About privacy disclaimer
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          text = Path("UI.swift").read_text()
+          required = "Each update check sends one anonymous request to the Wipeout update server. The server counts only the country and region the request came from, which gives me a rough idea of the app’s popularity (or lack thereof). Your IP address is never stored. To avoid counting repeat checks, the server keeps a one-way scrambled code for up to one day, then deletes it. No cookies, telemetry, or lasting identifiers are used."
+          old = "Each update check sends one anonymous request to the Wipeout update server. It counts only the country and region the request came from, for a rough guesstimate of the app’s popularity (or lack thereof) for my own curiosity. Your IP address is never stored; to avoid counting repeat checks, the server keeps a one-way scrambled code for up to one day, then deletes it. No identifiers, cookies, or telemetry are used."
+          assert required in text, "About privacy disclaimer must match standard v0.1.76 exactly"
+          assert old not in text, "About privacy disclaimer still has the old wording"
+          assert "guesstimate" not in text, "About privacy disclaimer still uses the old guesstimate wording"
+          print("ok About privacy disclaimer matches standard v0.1.76")
+          PY
+
       - name: Run tests
         run: swift test
 
