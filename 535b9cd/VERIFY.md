@@ -51,3 +51,10 @@ A 1 px threshold-sensitive reading appeared at one cutoff; the matching values a
 ## Result
 
 All requested checks passed on `535b9cd`.
+
+## Wipeout menu
+
+The Wipeout menu shows `Settings…` with `⌘,` in both appearances.
+
+- `screenshots/07-wipeout-menu-dark.png`
+- `screenshots/08-wipeout-menu-light.png`
